@@ -1,5 +1,0 @@
-dataset_name: 'CIFAR-10'
-dataset_path: '../data'
-num_classes: 10
-image_size: 32
-channels: 3

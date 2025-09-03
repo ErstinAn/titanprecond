@@ -22,8 +22,7 @@ BASGO/
 │   └── utils/          # Optimizer utilities
 ├── LLMmodels/          # Language model training
 ├── Image classification/ # Vision model training  
-├── finetune/           # Fine-tuning scripts
-└── Similarity/         # Model similarity analysis
+└── finetune/           # Fine-tuning scripts
 ```
 
 ## Installation
