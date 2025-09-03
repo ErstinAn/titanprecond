@@ -1,0 +1,3 @@
+name: "steplr"
+decay_times: 1
+decay_rate: 1.0

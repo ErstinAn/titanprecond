@@ -1,0 +1,13 @@
+model_name: 'simplevit'
+image_size: ${dataset.image_size}
+patch_size: 8
+num_classes: ${dataset.num_classes}
+dim: 192
+depth: 5
+heads: 3
+mlp_dim: 384
+channels: ${dataset.channels}
+pool: 'cls'
+emb_dropout: 0.1
+dropout: 0.1
+dim_head: 64

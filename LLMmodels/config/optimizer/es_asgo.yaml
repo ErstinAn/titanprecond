@@ -1,0 +1,9 @@
+optimizer_name: "ES_asgo"
+learning_rate: 0.01
+weight_decay: 1e-5
+beta1: 0.9
+beta2: 0.99
+damping: 1e-8
+update_freq: 16
+qk_layer: false
+StateWarmup_steps: 0

@@ -1,0 +1,5 @@
+model_name: 'resnet50'
+image_size: ${dataset.image_size}
+num_classes: ${dataset.num_classes}
+block_name: BottleNeck
+num_block: [3, 4, 6, 3]

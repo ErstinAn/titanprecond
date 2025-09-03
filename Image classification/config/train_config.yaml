@@ -1,0 +1,22 @@
+defaults:
+  - dataset: ???
+  - model: ???
+  - optimizer: ???
+  - scheduler: ???
+  - _self_
+
+train:
+  epochs: 1
+  batch_size: 128
+  test_batch_size: 64
+  device: "cuda"
+  verbose: TRUE
+  train_verbose_step: 100
+  val_verbose_step: 100
+  global_clip: TRUE
+  global_clip_value: 1.0
+  randomlized: FALSE
+  seed: 42
+  warmup_steps: 50
+  warmup_factor: 0.01
+  

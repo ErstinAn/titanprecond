@@ -1,0 +1,9 @@
+optimizer_name: "muon_lowrank"
+learning_rate: 0.01
+weight_decay: 1e-5
+beta1: 0.9
+beta2: 0.99
+damping: 1e-8
+qk_layer: False
+StateWarmup_steps: 0
+rank: 16

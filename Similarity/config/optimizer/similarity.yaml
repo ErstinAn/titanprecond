@@ -1,0 +1,8 @@
+optimizer_name: "Direction_Similarity"
+learning_rate: 1e-3
+weight_decay: 1e-5
+beta1: 0.9
+beta2: 0.9
+damping: 1e-8
+update_freq: 10
+log_parameters: [to_patch_embedding.input_layer.weight, transformer.layers.0.attn.to_q.weight, transformer.layers.1.attn.to_k.weight, transformer.layers.2.attn.to_v.weight, transformer.layers.2.attn.to_out.0.weight, output_layer.weight]
