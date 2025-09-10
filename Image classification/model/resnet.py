@@ -20,7 +20,7 @@ def conv3x3(
   stride: int = 1,
   groups: int = 1,
   dilation: int = 1,
-) -> nn.Conv2d:
+  ) -> nn.Conv2d:
   """3x3 convolution with padding."""
   return nn.Conv2d(
     in_planes,
@@ -57,7 +57,7 @@ class BasicBlock(nn.Module):
     dilation: int = 1,
     norm_layer: Optional[Callable[..., nn.Module]] = None,
     act_fnc: nn.Module = nn.ReLU(inplace=True),
-  ) -> None:
+    ) -> None:
     super().__init__()
     if norm_layer is None:
       norm_layer = nn.BatchNorm2d

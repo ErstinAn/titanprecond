@@ -108,7 +108,14 @@ def main(cfg: DictConfig):
         cfg.optimizer.matalg_steps = wandb_config['matalg_steps']
     if 'rank' in wandb_config:
         cfg.optimizer.rank = wandb_config['rank']
-    
+    # param in Block_asgo
+    if 'r_damping' in wandb_config:
+        cfg.optimizer.r_damping = wandb_config['r_damping']
+    if 'l_damping' in wandb_config:
+        cfg.optimizer.l_damping = wandb_config['l_damping']
+    if 'update_normalization' in wandb_config:
+        cfg.optimizer.update_normalization = wandb_config['update_normalization']
+
     OmegaConf.resolve(cfg)
     if rank == 0:
         config_dict = OmegaConf.to_container(cfg, resolve=True)

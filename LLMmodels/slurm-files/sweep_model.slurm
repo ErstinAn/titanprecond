@@ -1,31 +1,53 @@
 #!/bin/bash
-
-## NECESSARY JOB SPECIFICATIONS
-#SBATCH --job-name=Test_ASGO_freq_sensitivity
-#SBATCH --output=logs/Test_ASGO_freq_sensitivity.%j.out
+#SBATCH --job-name=BASGO_sweep
 #SBATCH --time=6:00:00
 #SBATCH --nodes=1
-#SBATCH --ntasks-per-node=48
-#SBATCH --mem=488G
-#SBATCH --partition=gpu
-#SBATCH --gres=gpu:h100:4
-
+#SBATCH --ntasks-per-node=4
+#SBATCH --cpus-per-task=6
+#SBATCH --exclusive
+#SBATCH --mem=200G
+#SBATCH --output=/u/kan1/BASGO/LLMmodels/logs/%x_%j.out
+#SBATCH --partition=ghx4
+#SBATCH --account=bfgo-dtai-gh
+#SBATCH --gpus-per-node=4
+#SBATCH --gpu-bind=verbose,closest
 #SBATCH --mail-type=all
 #SBATCH --mail-user=ka56@rice.edu
 
-source /home/u.ka167251/setup_env.sh
+# Load system modules
+module load cuda/12.4.0
+module load python/miniforge3_pytorch/2.7.0
 
-cd /home/u.ka167251/AdaShampoo/LLMmodels
+# Job information
+echo "=========================================="
+echo "BASGO WandB Sweep Job"
+echo "=========================================="
+echo "Job started: $(date)"
+echo "Host: $(hostname)"
+echo "SLURM_JOB_ID: $SLURM_JOB_ID"
+echo "CUDA_VISIBLE_DEVICES: $CUDA_VISIBLE_DEVICES"
+echo "=========================================="
 
-echo ' === ParamTuning for GPT2 ==='
-/scratch/user/u.ka167251/dl_env/bin/python << 'EOF'
+# Change to training directory
+cd /u/kan1/BASGO/LLMmodels
+
+# Start WandB sweep
+echo "Starting WandB sweep..."
+python << 'EOF'
 import wandb
 from omegaconf import OmegaConf
-print('Starting wandb login')
-wandb.login(key='8617cedd3e7d7fb43dddae8a5012433c8ec64b05', relogin=True)
-sweep_cfg = OmegaConf.load("./config/wandb-sweep/sweep-asgo.yaml")
+
+print('Loading sweep configuration...')
+sweep_cfg = OmegaConf.load("/u/kan1/BASGO/LLMmodels/config/wandb-sweep/sweep-block_asgo.yaml")
 sweep_cfg = OmegaConf.to_container(sweep_cfg, resolve=True)
-sweep_id = wandb.sweep(sweep=sweep_cfg, entity='AdaShampoo', project='update freq sensitivity')
-print(f'sweep_id is initialized as {sweep_id}')
-wandb.agent(sweep_id, count=5, function=None)
+
+print('Creating WandB sweep...')
+sweep_id = wandb.sweep(sweep=sweep_cfg, project='basgo', entity='AdaShampoo')
+print(f'Sweep ID: {sweep_id}')
+
+print('Starting sweep agent (3 runs)...')
+wandb.agent(sweep_id, count=3, function=None)
 EOF
+
+echo ""
+echo "Sweep completed: $(date)"

@@ -1,31 +1,63 @@
 #!/bin/bash
-
-#SBATCH --job-name=1e-1_asgo_qklayer
-#SBATCH --time=2:00:00
+#SBATCH --job-name=BASGO_train
+#SBATCH --time=02:00:00
 #SBATCH --nodes=1
-#SBATCH --ntasks-per-node=48
-#SBATCH --mem=256G
-#SBATCH --output=asgo_qklayer_lr1e-1.%j.output
-#SBATCH --partition=gpu
-#SBATCH --gres=gpu:h100:4
-
+#SBATCH --ntasks-per-node=4
+#SBATCH --cpus-per-task=6
+#SBATCH --exclusive
+#SBATCH --mem=200G
+#SBATCH --output=/u/kan1/BASGO/LLMmodels/logs/%x_%j.out
+#SBATCH --partition=ghx4
+#SBATCH --account=bfgo-dtai-gh
+#SBATCH --gpus-per-node=4
+#SBATCH --gpu-bind=verbose,closest
 #SBATCH --mail-type=all
 #SBATCH --mail-user=ka56@rice.edu
 
-# Print the job Information
-echo "Job started at $(date)"
-echo "Running on host: $(hostname)"
-echo "Directory: $(pwd)"
+# Usage: sbatch --export=MODEL=gpt2,DATASET=openwebtext,OPTIMIZER=muon,WANDB_PROJECT=debug train_model.slurm
+# OR: sbatch train_model.slurm (uses defaults)
+
+# Parse environment variables with defaults
+MODEL=${MODEL:-gpt2}
+DATASET=${DATASET:-openwebtext}
+OPTIMIZER=${OPTIMIZER:-asgo}
+WANDB_PROJECT=${WANDB_PROJECT:-debug}
+
+# Load system modules
+module load cuda/12.4.0
+module load python/miniforge3_pytorch/2.7.0
+
+# Job information
+echo "=========================================="
+echo "BASGO LLM Training Job"
+echo "=========================================="
+echo "Job started: $(date)"
+echo "Host: $(hostname)"
 echo "SLURM_JOB_ID: $SLURM_JOB_ID"
 echo "CUDA_VISIBLE_DEVICES: $CUDA_VISIBLE_DEVICES"
+echo ""
+echo "Training Configuration:"
+echo "  Model: ${MODEL}"
+echo "  Dataset: ${DATASET}"
+echo "  Optimizer: ${OPTIMIZER}"
+echo "  WandB Project: ${WANDB_PROJECT}"
+echo "  GPUs: 4 (DDP training)"
+echo "=========================================="
 
-# Print the current training job description
-echo "=== Training Job Description ==="
-echo "This job trains a SimpleViT model on CIFAR-10 dataset."
+# Change to training directory
+cd /u/kan1/BASGO/LLMmodels
 
+# Start training with distributed setup
+echo "Starting training..."
+OMP_NUM_THREADS=6 python -m torch.distributed.run \
+    --standalone \
+    --nproc_per_node=4 \
+    main.py \
+    dataset=${DATASET} \
+    scheduler=cosineannealinglr \
+    model=${MODEL} \
+    train.wandb_project=${WANDB_PROJECT} \
+    optimizer=${OPTIMIZER} \
 
-source /home/u.ka167251/setup_env.sh
-
-cd /home/u.ka167251/AdaShampoo/LLMmodels
-OMP_NUM_THREADS=6 /scratch/user/u.ka167251/dl_env/bin/python -m torch.distributed.run --standalone  --nproc_per_node=4 main.py dataset=openwebtext scheduler=cosineannealinglr model=gpt2 optimizer=asgo optimizer.learning_rate=0.1 optimizer.update_freq=1 \
-optimizer.StateWarmup_steps=0 optimizer.qk_layer=true
+echo ""
+echo "Training completed: $(date)"

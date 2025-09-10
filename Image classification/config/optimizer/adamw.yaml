@@ -1,6 +1,7 @@
-optimizer_name: "AdamW"
-learning_rate: 1e-3
-weight_decay: 1e-5
+optimizer_name: "adamw"
+learning_rate: 0.005
+weight_decay: 1e-4
 beta1: 0.9
 beta2: 0.99
 damping: 1e-8
+StateWarmup_steps: 0

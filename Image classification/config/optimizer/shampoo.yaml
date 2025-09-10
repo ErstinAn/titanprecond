@@ -1,10 +1,11 @@
-optimizer_name: "Shampoo"
+optimizer_name: "shampoo"
+embedding_learning_rate: 0.1
 learning_rate: 1e-3
 weight_decay: 1e-5
 beta1: 0.9
-beta2: 0.95
+beta2: 0.9
 damping: 1e-7
-update_freq: 32
+update_freq: 8
 inverse_order: 4
 qk_layer: False
 matalg_steps: 20

@@ -79,3 +79,14 @@ tmp/
 results/
 experiments/
 scratch/
+
+# Ignore specific optimizer files
+optimizers/muon_of.py
+
+# Claude Code configuration files
+CLAUDE.md
+QUICKSTART.md
+
+# Core dump files
+core
+core.*

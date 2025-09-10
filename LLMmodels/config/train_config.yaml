@@ -8,7 +8,7 @@ defaults:
 train:
   # General Training Parameters: 
   wandb_project: ???
-  embedding_learning_rate: 0.01
+  embedding_learning_rate: 0.007
   train_steps: 1200
   batch_size: 64
   test_batch_size: 128

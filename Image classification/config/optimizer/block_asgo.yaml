@@ -1,0 +1,13 @@
+optimizer_name: "Block_asgo"
+learning_rate: 0.3
+weight_decay: 1e-5
+beta1: 0.9
+beta2: 0.75
+r_damping: 1e-10
+l_damping: 1e-8
+update_freq: 1
+qk_layer: False
+inv_method: "_matrix_inverse_root_svd"
+matalg_steps: 20
+StateWarmup_steps: 0
+update_normalization: True

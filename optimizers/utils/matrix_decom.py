@@ -94,7 +94,7 @@ def _matrix_inverse_root_svd(G: torch.Tensor, eps=None, N = None) -> torch.Tenso
     # s_shifted = s - min(s.min().item(), 0) + eps
     return (u @ s_clip.pow_(-0.5).diag() @ vh)
 
-@torch.compile 
+# @torch.compile  # Temporarily disabled - requires Triton installation
 def _matrix_inverse_root_PolarExpress(G: torch.Tensor , eps: float,  N: int) -> torch.Tensor: 
     assert G.ndim >= 2 
     coeffs_list = [
@@ -125,7 +125,7 @@ def _matrix_inverse_root_PolarExpress(G: torch.Tensor , eps: float,  N: int) -> 
     return Z  / torch.sqrt(normalize)
 
 
-@torch.compile 
+# @torch.compile  # Temporarily disabled - requires Triton installation
 def zeropower_via_PolarExpress(G: torch.Tensor , steps: int) -> torch.Tensor: 
     assert G.ndim >= 2 
     coeffs_list = [

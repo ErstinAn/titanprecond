@@ -1,5 +1,5 @@
 optimizer_name: "asgo"
-learning_rate: 0.03
+learning_rate: 0.01
 weight_decay: 1e-5
 beta1: 0.9
 beta2: 0.75

@@ -1,132 +1,322 @@
+"""Main training script for ImageNet ViT classification."""
+
+import os
 import sys
-import hydra
-from omegaconf import DictConfig, OmegaConf
-from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parent.parent))
-import torch
-import torch.nn as nn
-from classification.utils.data_utils import load_train_test_loaders
-from classification.utils.utils import *
-from optimizers.utils import *
-from optimizers.utils.utils import get_optimizer_and_lr_scheduler
-from optimizers.utils.ddp_verification import verify_data_distribution, verify_model_sync
-import wandb  
 import time
 import datetime
-from torch.nn.parallel import DistributedDataParallel
-from torch import distributed as dist
+from pathlib import Path
+from typing import Dict, Any
+
+import hydra
+from omegaconf import DictConfig, OmegaConf
+import torch
+import torch.nn as nn
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.distributed.elastic.multiprocessing.errors import record
-import math
-import pdb
-import warnings
+import wandb
 
-def debug_print(msg):
-    local_rank = os.environ.get("LOCAL_RANK", "?")
-    pid = os.getpid()
-    print(f"[RANK {local_rank}, PID {pid}] {msg}", flush=True)
+from utils import (
+    seed_everything,
+    setup_logger,
+    get_imagenet_dataloaders,
+    get_vit_model,
+    get_optimizer_and_scheduler,
+    evaluate_model,
+    save_checkpoint,
+    load_checkpoint,
+    AverageMeter,
+    accuracy,
+)
 
-def train(epoch, model, criterion, optimizer, lr_scheduler, cfg, train_loader, run, device = 'cuda'):
+
+def setup_distributed():
+    """Initialize distributed training."""
+    if 'LOCAL_RANK' in os.environ:
+        local_rank = int(os.environ['LOCAL_RANK'])
+        global_rank = int(os.environ['RANK'])
+        world_size = int(os.environ['WORLD_SIZE'])
+        
+        dist.init_process_group(
+            backend='nccl',
+            init_method='env://',
+            world_size=world_size,
+            rank=global_rank
+        )
+        
+        torch.cuda.set_device(local_rank)
+        device = torch.device('cuda', local_rank)
+        
+        return True, local_rank, global_rank, world_size, device
+    else:
+        return False, 0, 0, 1, torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+
+def setup_wandb(cfg: DictConfig, rank: int) -> Any:
+    """Initialize Weights & Biases logging."""
+    if rank == 0:
+        timestamp = datetime.datetime.now().strftime("%m%d_%H%M")
+        run = wandb.init(
+            project=cfg.train.wandb_project,
+            name=f'ViT-{cfg.model.variant}_{timestamp}',
+            config=OmegaConf.to_container(cfg, resolve=True),
+            resume="never",
+        )
+        return run
+    return None
+
+
+def train_one_epoch(
+    model: nn.Module,
+    dataloader,
+    criterion: nn.Module,
+    optimizer,
+    scheduler,
+    device: torch.device,
+    epoch: int,
+    cfg: DictConfig,
+    logger,
+    use_ddp: bool = False,
+    rank: int = 0,
+    world_size: int = 1,
+) -> Dict[str, float]:
+    """Train for one epoch."""
+    
     model.train()
-    epoch_acc = 0
-    epoch_loss = 0
-    for batch_idx, (inputs, targets) in enumerate(train_loader):
-        inputs, targets = inputs.to(cfg.train.device), targets.to(cfg.train.device)
+    
+    batch_time = AverageMeter()
+    data_time = AverageMeter()
+    losses = AverageMeter()
+    top1 = AverageMeter()
+    
+    end = time.time()
+    
+    for batch_idx, (images, labels) in enumerate(dataloader):
+        # Measure data loading time
+        data_time.update(time.time() - end)
+        
+        images = images.to(device, non_blocking=True)
+        labels = labels.to(device, non_blocking=True)
+        
+        # Forward pass
+        outputs = model(images)
+        loss = criterion(outputs, labels)
+        
+        # Backward pass
         optimizer.zero_grad()
-        outputs = model(inputs)
-        loss = criterion(outputs, targets)
         loss.backward()
-        if cfg.train.global_clip:
+        
+        # Gradient clipping
+        if cfg.train.global_clip_value > 0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
+        
         optimizer.step()
-        lr_scheduler.step()
-        acc = (outputs.argmax(1) == targets).float().mean()
-        epoch_acc += acc
-        epoch_loss += loss
-        if cfg.train.verbose and (batch_idx + 1) % (cfg.train.train_verbose_step) == 0:
-            print(f'\r[{cfg.optimizer.optimizer_name}] Step: {batch_idx + 1} in Epoch {epoch + 1}, '
-              f'step_loss: {loss:.3f}, '
-              f'step_acc: {acc * 100:.3f},'
-              f'Epoch_Loss: {epoch_loss/(batch_idx + 1):.3f}, '
-              f'Epoch_Acc: {epoch_acc/(batch_idx + 1) * 100:.3f}', 
-              end='\r\n', flush=True)
-        wandb.log({
-            "train_step_loss": loss,
-            'train_step': epoch * len(train_loader) + batch_idx
-        })
-        wandb.log({
-            "lr": optimizer.param_groups[0]['lr'],
-            'train_step': epoch * len(train_loader) + batch_idx
-        })
-    return epoch_loss/len(train_loader), epoch_acc/len(train_loader)
+        scheduler.step()
+        
+        # Measure accuracy and record loss
+        acc1 = accuracy(outputs, labels, topk=(1,))
+        
+        # Update meters
+        losses.update(loss.item(), images.size(0))
+        top1.update(acc1[0].item(), images.size(0))
+        
+        # Measure elapsed time
+        batch_time.update(time.time() - end)
+        end = time.time()
+        
+        # Logging
+        if batch_idx % cfg.train.train_verbose_step == 0 and rank == 0:
+            logger.info(
+                f'Epoch: [{epoch}][{batch_idx}/{len(dataloader)}]\t'
+                f'Time {batch_time.val:.3f} ({batch_time.avg:.3f})\t'
+                f'Data {data_time.val:.3f} ({data_time.avg:.3f})\t'
+                f'Loss {losses.val:.4f} ({losses.avg:.4f})\t'
+                f'Acc@1 {top1.val:.3f} ({top1.avg:.3f})\t'
+                f'LR {scheduler.get_last_lr()[0]:.6f}'
+            )
+    
+    return {
+        'train_loss': losses.avg,
+        'train_acc1': top1.avg,
+        'learning_rate': scheduler.get_last_lr()[0],
+    }
 
-with torch.no_grad():
-    def validate(epoch, model, criterion, cfg, valid_loader):
-        model.eval()
-        print('Validating...')
-        epoch_val_loss = 0
-        epoch_val_acc = 0
-        for batch_idx, (inputs, targets) in enumerate(valid_loader):
-            inputs, targets = inputs.to(cfg.train.device), targets.to(cfg.train.device)
-            outputs = model(inputs)
-            loss = criterion(outputs, targets)
-            acc = (outputs.argmax(1) == targets).float().mean()
-            epoch_val_loss += loss
-            epoch_val_acc += acc
-            if (batch_idx + 1) % (cfg.train.val_verbose_step) == 0:
-                print(f'\r[{cfg.optimizer.optimizer_name}] Step: {batch_idx + 1} in Epoch {epoch + 1}, '
-                f'step_loss: {loss:.3f}, '
-                f'step_acc: {acc * 100:.3f}, '
-                f'Val Loss: {epoch_val_loss/(batch_idx + 1):.3f}, '
-                f'Val Acc: {epoch_val_acc/(batch_idx + 1) * 100:.3f}',
-                end='\r\n', flush=True)
-            wandb.log({
-                "val_step_acc": acc,
-                'val_step': epoch * len(valid_loader) + batch_idx
+
+@record
+@hydra.main(version_base="1.2", config_path="config", config_name="config")
+def main(cfg: DictConfig) -> None:
+    """Main training function."""
+    
+    # Setup distributed training
+    use_ddp, local_rank, global_rank, world_size, device = setup_distributed()
+    
+    # Set random seeds
+    seed_everything(cfg.train.seed + global_rank)
+    
+    # Setup logger
+    logger = setup_logger(global_rank, 'training')
+    
+    if global_rank == 0:
+        logger.info("Starting ImageNet ViT training...")
+        logger.info(f"Model: ViT {cfg.model.variant}, Dataset: {cfg.dataset.dataset_name}")
+        logger.info(f"Using {'DDP' if use_ddp else 'single GPU'} training")
+        logger.info(f"World size: {world_size}, Local rank: {local_rank}")
+    
+    # Setup WandB
+    wandb_run = setup_wandb(cfg, global_rank)
+    
+    # Prepare data loaders
+    logger.info("Loading datasets...")
+    dataloaders = get_imagenet_dataloaders(cfg, world_size, global_rank, use_ddp)
+    
+    # Setup model
+    logger.info("Creating model...")
+    model = get_vit_model(cfg, device)
+    
+    if use_ddp:
+        model = DDP(model, device_ids=[local_rank], output_device=local_rank)
+    
+    # Setup loss function
+    criterion = nn.CrossEntropyLoss(label_smoothing=0.1)
+    
+    # Calculate total training steps
+    steps_per_epoch = len(dataloaders['train'])
+    total_epochs = cfg.train.train_steps // steps_per_epoch
+    total_steps = total_epochs * steps_per_epoch
+    
+    if global_rank == 0:
+        logger.info(f"Training for {total_epochs} epochs ({total_steps} steps)")
+    
+    # Setup optimizer and scheduler
+    optimizer, scheduler = get_optimizer_and_scheduler(model, cfg, total_steps)
+    
+    # Load checkpoint if resuming
+    start_epoch = 0
+    best_acc1 = 0.0
+    
+    if cfg.train.resume_from_checkpoint and cfg.train.checkpoint_path:
+        checkpoint_info = load_checkpoint(
+            model, optimizer, scheduler, cfg.train.checkpoint_path, use_ddp
+        )
+        start_epoch = checkpoint_info['epoch']
+        best_acc1 = checkpoint_info['best_accuracy']
+        
+        if global_rank == 0:
+            logger.info(f"Resumed from epoch {start_epoch}, best accuracy: {best_acc1:.4f}")
+    
+    # Training loop
+    for epoch in range(start_epoch, total_epochs):
+        if use_ddp:
+            dataloaders['train'].sampler.set_epoch(epoch)
+        
+        # Train one epoch
+        train_metrics = train_one_epoch(
+            model, dataloaders['train'], criterion, optimizer, scheduler,
+            device, epoch, cfg, logger, use_ddp, global_rank, world_size
+        )
+        
+        # Validation
+        if (epoch + 1) % (cfg.train.val_iters // steps_per_epoch) == 0:
+            logger.info("Running validation...")
+            
+            # Evaluate on eval_train split
+            eval_train_metrics = evaluate_model(
+                model, dataloaders['eval_train'], criterion, device, use_ddp
+            )
+            
+            # Evaluate on validation split
+            val_metrics = evaluate_model(
+                model, dataloaders['validation'], criterion, device, use_ddp
+            )
+            
+            if global_rank == 0:
+                logger.info(
+                    f'Validation Results - Epoch: [{epoch}]\t'
+                    f'Eval_train Acc@1: {eval_train_metrics["accuracy"] * 100:.3f}\t'
+                    f'Val Acc@1: {val_metrics["accuracy"] * 100:.3f}\t'
+                    f'Val Loss: {val_metrics["loss"]:.4f}'
+                )
+                
+                # Check if best model
+                is_best = val_metrics["accuracy"] > best_acc1
+                best_acc1 = max(val_metrics["accuracy"], best_acc1)
+                
+                # Log to WandB
+                if wandb_run:
+                    wandb_run.log({
+                        'epoch': epoch,
+                        'train_loss': train_metrics['train_loss'],
+                        'train_acc1': train_metrics['train_acc1'],
+                        'eval_train_acc1': eval_train_metrics['accuracy'] * 100,
+                        'val_loss': val_metrics['loss'],
+                        'val_acc1': val_metrics['accuracy'] * 100,
+                        'learning_rate': train_metrics['learning_rate'],
+                        'best_acc1': best_acc1 * 100,
+                    })
+                
+                # Save checkpoint
+                if cfg.train.save_checkpoints:
+                    save_checkpoint(
+                        model, optimizer, scheduler, epoch + 1,
+                        (epoch + 1) * steps_per_epoch, best_acc1,
+                        Path(cfg.train.checkpoint_dir),
+                        is_best, use_ddp
+                    )
+                
+                # Check if target reached
+                if val_metrics['accuracy'] >= cfg.targets.validation_accuracy:
+                    logger.info(f"Validation target reached: {val_metrics['accuracy']:.4f}")
+        
+        if use_ddp:
+            dist.barrier()
+    
+    # Final evaluation
+    if global_rank == 0:
+        logger.info("Running final evaluation...")
+        
+        # Evaluate on all splits
+        final_metrics = {}
+        
+        eval_train_metrics = evaluate_model(
+            model, dataloaders['eval_train'], criterion, device, use_ddp
+        )
+        final_metrics['eval_train'] = eval_train_metrics
+        
+        val_metrics = evaluate_model(
+            model, dataloaders['validation'], criterion, device, use_ddp
+        )
+        final_metrics['validation'] = val_metrics
+        
+        # Evaluate on test set if available
+        if 'test' in dataloaders:
+            test_metrics = evaluate_model(
+                model, dataloaders['test'], criterion, device, use_ddp
+            )
+            final_metrics['test'] = test_metrics
+        
+        # Log final results
+        logger.info("Final Results:")
+        logger.info(f"Eval_train accuracy: {final_metrics['eval_train']['accuracy'] * 100:.4f}%")
+        logger.info(f"Validation accuracy: {final_metrics['validation']['accuracy'] * 100:.4f}%")
+        if 'test' in final_metrics:
+            logger.info(f"Test accuracy: {final_metrics['test']['accuracy'] * 100:.4f}%")
+        
+        # Log to WandB
+        if wandb_run:
+            wandb_run.log({
+                'final_eval_train_acc': final_metrics['eval_train']['accuracy'] * 100,
+                'final_val_acc': final_metrics['validation']['accuracy'] * 100,
+                'final_test_acc': final_metrics.get('test', {}).get('accuracy', 0) * 100,
             })
-        return epoch_val_loss/len(valid_loader), epoch_val_acc/len(valid_loader)
-
-@hydra.main(config_path="config", config_name="train_config", version_base="1.2")
-def main(cfg: DictConfig):
-    timestamp = datetime.datetime.now().strftime("%m%d_%H%M")
-    hydra_cfg = hydra.core.hydra_config.HydraConfig.get()
-    wandb.init(
-        entity = 'AdaShampoo',
-        # project=f'Train {cfg.model.model_name} on {cfg.dataset.dataset_name}',
-        project='AdaShampoo',
-        name=f'{cfg.optimizer.optimizer_name}_{timestamp}',
-        reinit=True,
-        resume="never",  # 显式禁止恢复
-        dir = hydra_cfg.runtime.output_dir
-    )
-    wandb.config.update(OmegaConf.to_container(cfg, resolve=True), allow_val_change=True)
-    if cfg.train.randomlized == True:
-        seed_everything(cfg.train.seed)
-    # Set plot for wandb
-    wandb_plot()
-    print('===== Train process starts =====')
-    print(f'Model: {cfg.model.model_name}, Dataset: {cfg.dataset.dataset_name}, Optimizer: {cfg.optimizer.optimizer_name}')
-    train_loader, test_loader = load_train_test_loaders(cfg)
-    model = get_classify_network(cfg).to(cfg.train.device)
-    criterion = nn.CrossEntropyLoss()
-    # print_paramwise_parameters(model)
-    optimizer, lr_scheduler = get_optimizer_and_lr_scheduler(model, train_loader, cfg, total_steps = len(train_loader) * cfg.train.epochs)
-    train_start_time = time.time()
-    for epoch in range(cfg.train.epochs):
-        print('\nEpoch: %d' % epoch)
-        train_epoch_loss, _ = train(epoch, model, criterion, optimizer, lr_scheduler, cfg, train_loader)
-        epoch_time = time.time() - train_start_time
-        _, val_epoch_acc = validate(epoch, model, criterion, cfg, test_loader)
-        wandb.log({
-             "val_epoch_acc": val_epoch_acc,
-            "train_epoch_loss": train_epoch_loss
-        }, step = epoch)
-        wandb.log({
-            "val_epoch_time_acc": val_epoch_acc,
-            "train_epoch_time_loss": train_epoch_loss,
-            "epoch_time": epoch_time
-        })
+            
+            wandb_run.finish()
+        
+        logger.info("Training completed!")
+    
+    # Cleanup
+    if use_ddp:
+        dist.destroy_process_group()
 
 
 if __name__ == "__main__":
-    wandb.login(key='8617cedd3e7d7fb43dddae8a5012433c8ec64b05', relogin=True)
     main()

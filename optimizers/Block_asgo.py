@@ -5,7 +5,6 @@ from config import *
 import pdb
 from einops import rearrange
 from optimizers.utils.utils import *
-from optimizers.utils.matrix_decom import *
 import math
 from importlib import import_module
 
@@ -14,9 +13,10 @@ class Block_asgo(torch.optim.Optimizer):
         square_inverse_lib = import_module('optimizers.utils.matrix_decom')
         self._matrix_power = getattr(square_inverse_lib, cfg.optimizer.inv_method)
         self.matalg_steps = cfg.optimizer.matalg_steps
-        defaults = {'beta2': cfg.optimizer.beta2, 'lr': cfg.optimizer.learning_rate, 'diag_eps':cfg.optimizer.diag_damping,
-                    'matrix_eps':cfg.optimizer.matrix_damping, 'momentum': cfg.optimizer.beta1, 'update_freq': cfg.optimizer.update_freq, 'weight_decay': cfg.optimizer.weight_decay}
+        defaults = {'beta2': cfg.optimizer.beta2, 'lr': cfg.optimizer.learning_rate, 'r_damping':cfg.optimizer.r_damping, 'l_damping':cfg.optimizer.l_damping,
+                    'momentum': cfg.optimizer.beta1, 'update_freq': cfg.optimizer.update_freq, 'weight_decay': cfg.optimizer.weight_decay}
         optim_groups = []
+        self.update_normalization = cfg.optimizer.update_normalization
         for name, param in zip(names, params):
             state = {'name': name,
                      'params': param,}
@@ -31,8 +31,8 @@ class Block_asgo(torch.optim.Optimizer):
     def step(self, closure = None):
         for group in self.param_groups:
             name = group['name']
-            diag_eps = group['diag_eps']
-            matrix_eps = group['matrix_eps']
+            r_damping = group['r_damping']
+            l_damping = group['l_damping']
             momentum = group['momentum']
             lr = group['lr']
             update_freq = group['update_freq']
@@ -51,31 +51,31 @@ class Block_asgo(torch.optim.Optimizer):
                     # Under 1D case, we don't have G^TG preconditioner as normalization
                     if len(state) == 0:
                         state['momentum_buffer'] = torch.zeros_like(grad, memory_format = torch.preserve_format)
-                        # state['precond_diag'] = torch.zeros_like(grad, memory_format = torch.preserve_format)
-                        state['precond'] = 0.0
+                        state['precond_r'] = torch.tensor(0.0).to(grad.device)
+                        state['precond_l'] = torch.zeros_like(grad, memory_format = torch.preserve_format)
                         state['step'] = 0
                     state['momentum_buffer'].lerp_(grad, 1 - momentum)
-                    norm_sq = torch.sum(grad * grad).item()
-                    state['precond'].mul_(beta2).addcmul_(grad, grad.conj(), value = (1 - beta2) / norm_sq)
+                    state['precond_r'].mul_(beta2).add_(torch.sum(grad * grad), alpha = (1 - beta2))
+                    state['precond_l'].mul_(beta2).addcmul_(grad, grad.conj(), value = (1 - beta2))
                     # state['precond'] = beta2 * state['precond'] + (1 - beta2) * norm
                     state['step'] += 1
-                    update = state['precond'].add(diag_eps).pow(-0.5) * state['momentum_buffer']
-                    update.mul_(math.sqrt(1 - beta2 ** state['step']) / (1 - momentum ** state['step']) )
+                    update = state['precond_r'].add(r_damping).pow(-0.5) * state['precond_l'].div(state['precond_l'].norm()).add(l_damping).pow(-0.5) * state['momentum_buffer']
+                    update.mul_(1 - beta2 ** state['step'] / (1 - momentum ** state['step']))
                 elif grad.ndim == 2:
                     grad2 = grad.t() if grad.size(0) < grad.size(1) else grad
                     diag_dim, precond_dim = grad2.size(0), grad2.size(1)
                     assert diag_dim >= precond_dim, f'precond has larger dimension which may cause time complexity issue'
                     if len(state) == 0:
                         state['momentum_buffer'] = torch.zeros_like(grad2, memory_format = torch.preserve_format)
-                        state['precond_diag'] = torch.zeros(diag_dim).to(grad.device)
-                        state['precond'] = torch.zeros(precond_dim, precond_dim).to(grad.device)
-                        state['inverse_precond'] = torch.zeros(precond_dim, precond_dim).to(grad.device)
+                        state['precond_l'] = torch.zeros(diag_dim).to(grad.device)
+                        state['precond_r'] = torch.zeros(precond_dim, precond_dim).to(grad.device)
+                        state['inverse_precond'] = torch.eye(precond_dim, precond_dim).to(grad.device)
                         state['step'] = 0
                     state['momentum_buffer'].lerp_(grad2, 1 - momentum)
-                    state['precond'].lerp_(torch.mm(grad2.t(), grad2), 1 - beta2)
-                    state['precond_diag'].lerp_(torch.mm(grad2, grad2.t()).diag() / grad2.norm() ** 2, 1 - beta2)
+                    state['precond_r'].lerp_(torch.mm(grad2.t(), grad2), 1 - beta2)
+                    state['precond_l'].lerp_(torch.sum(grad2 * grad2, dim = 1), 1 - beta2)
                     if state['step'] % update_freq == 0:
-                        inverse_precond_tmp = self._matrix_power(state['precond'] / state['precond'].norm(), eps = matrix_eps, N = self.matalg_steps)
+                        inverse_precond_tmp = self._matrix_power(state['precond_r'] / state['precond_r'].norm(), eps = r_damping, N = self.matalg_steps)
                         if torch.isnan(inverse_precond_tmp).any() or torch.isinf(inverse_precond_tmp).any():
                             print(f'[WARNING] Step {state["step"]}: NaN/Inf detected in parameter "{name}". Skipping inverse_precond update.')
                         else:
@@ -84,7 +84,10 @@ class Block_asgo(torch.optim.Optimizer):
                             state['inverse_precond'].mul_(1 - beta2 ** (state['step'] + 1))
                         del inverse_precond_tmp
                     state['step'] += 1
-                    update = state['precond_diag'].pow(-0.5).add(diag_eps).diag() @ state['momentum_buffer'] @ state['inverse_precond']
+                    update = state['momentum_buffer'] @ state['inverse_precond']
+                    if self.update_normalization:
+                        update.div_(update.norm())
+                    update = state['precond_l'].mul(state['precond_l'].norm()).add(l_damping).pow(-0.5).unsqueeze(1) * update
                     update.mul_(max(1, p.data.size(0) / p.grad.size(1)) ** 0.5 / (1 - momentum ** state['step']) ** 0.5)
                     update = update.t() if grad.size(0) < grad.size(1) else update
                 # elif grad.ndim == 3:
@@ -125,35 +128,35 @@ class Block_asgo(torch.optim.Optimizer):
                     p.data.mul_(1 - wd * lr) 
 
 
-    @torch.no_grad()
-    def StateWarmup(self):
-        for group in self.param_groups:
-            for p in group['params']:
-                state = self.state[p]
-                grad = p.grad
-                if grad.ndim == 1:
-                    if len(state) == 0:
-                        state['momentum_buffer'] = torch.zeros_like(grad, memory_format = torch.preserve_format)
-                        state['precond_diag'] = torch.zeros_like(grad, memory_format = torch.preserve_format)
-                        state['precond'] = 0.0
-                        state['step'] = 0
-                    state['momentum_buffer'].lerp_(grad, 1 - group['momentum'])
-                    norm = torch.sum(grad * grad).item()
-                    state['precond_diag'].mul_(group['beta2']).addcmul_(grad, grad.conj(), value = (1 - group['beta2']) / norm)
-                    state['precond'] = group['beta2'] * state['precond'] + (1 - group['beta2']) * norm
-                    state['step'] += 1
-                elif grad.ndim == 2:
-                    grad2 = grad.t() if grad.size(0) < grad.size(1) else grad
-                    diag_dim, precond_dim = grad2.size(0), grad2.size(1)
-                    if len(state) == 0:
-                        state['momentum_buffer'] = torch.zeros_like(grad2, memory_format = torch.preserve_format)
-                        state['precond_diag'] = torch.zeros(diag_dim).to(grad.device)
-                        state['precond'] = torch.zeros(precond_dim, precond_dim).to(grad.device)
-                        state['inverse_precond'] = torch.eye(precond_dim).to(grad.device)
-                        state['step'] = 0
-                    state['momentum_buffer'].lerp_(grad2, 1 - group['beta2'])
-                    precond_temp = torch.mm(grad2.t(), grad2)
-                    diag_temp = torch.mm(grad2, grad2.t()).diag() / grad2.norm() ** 2
-                    state['precond'].lerp_(precond_temp, 1 - group['beta2'])
-                    state['precond_diag'].lerp_(diag_temp, 1 - group['beta2'])
-                    state['step'] += 1
+    # @torch.no_grad()
+    # def StateWarmup(self):
+    #     for group in self.param_groups:
+    #         for p in group['params']:
+    #             state = self.state[p]
+    #             grad = p.grad
+    #             if grad.ndim == 1:
+    #                 if len(state) == 0:
+    #                     state['momentum_buffer'] = torch.zeros_like(grad, memory_format = torch.preserve_format)
+    #                     state['precond_diag'] = torch.zeros_like(grad, memory_format = torch.preserve_format)
+    #                     state['precond'] = 0.0
+    #                     state['step'] = 0
+    #                 state['momentum_buffer'].lerp_(grad, 1 - group['momentum'])
+    #                 norm = torch.sum(grad * grad).item()
+    #                 state['precond_diag'].mul_(group['beta2']).addcmul_(grad, grad.conj(), value = (1 - group['beta2']) / norm)
+    #                 state['precond'] = group['beta2'] * state['precond'] + (1 - group['beta2']) * norm
+    #                 state['step'] += 1
+    #             elif grad.ndim == 2:
+    #                 grad2 = grad.t() if grad.size(0) < grad.size(1) else grad
+    #                 diag_dim, precond_dim = grad2.size(0), grad2.size(1)
+    #                 if len(state) == 0:
+    #                     state['momentum_buffer'] = torch.zeros_like(grad2, memory_format = torch.preserve_format)
+    #                     state['precond_diag'] = torch.zeros(diag_dim).to(grad.device)
+    #                     state['precond'] = torch.zeros(precond_dim, precond_dim).to(grad.device)
+    #                     state['inverse_precond'] = torch.eye(precond_dim).to(grad.device)
+    #                     state['step'] = 0
+    #                 state['momentum_buffer'].lerp_(grad2, 1 - group['beta2'])
+    #                 precond_temp = torch.mm(grad2.t(), grad2)
+    #                 diag_temp = torch.mm(grad2, grad2.t()).diag() / grad2.norm() ** 2
+    #                 state['precond'].lerp_(precond_temp, 1 - group['beta2'])
+    #                 state['precond_diag'].lerp_(diag_temp, 1 - group['beta2'])
+    #                 state['step'] += 1

@@ -19,4 +19,179 @@ train:
   seed: 42
   warmup_steps: 50
   warmup_factor: 0.01
+
+
+# Configuration for ImageNet ViT Training
+
+# Model configuration
+model:
+  variant: "S/16"  # ViT variant: Ti/16, S/16, M/16, B/16, L/16
+  num_classes: 1000
+  dropout_rate: 0.0
+  use_glu: false  # Use GLU in MLP blocks
+  use_post_layer_norm: false  # Use post-layer normalization
+
+# Dataset configuration
+dataset:
+  dataset_name: "ImageNet"
+  data_dir: "~/data/imagenet"  # Path to ImageNet dataset
+  image_size: 224
+  resize_size: 256
+  num_train_examples: 1281167
+  num_eval_train_examples: 51200  # Subset of train for evaluation
+  num_validation_examples: 50000
+  num_test_examples: 10000  # ImageNet-v2 if available
+  eval_batch_size: 1024
+  num_workers: 4
+  use_randaugment: true  # Use RandAugment for training
+  use_mixup: true  # Use mixup augmentation
+  mixup_alpha: 0.2
+
+# Training configuration
+train:
+  # Basic settings
+  device: "cuda"
+  seed: 42
+  train_steps: 168000  # Total training steps
+  val_iters: 1000  # Validate every N steps
+  val_steps: 50  # Number of validation batches
+  
+  # Batch settings
+  batch_size: 512  # Global batch size
+  gradient_accumulation_steps: 1
+  global_clip_value: 1.0
+  
+  # DDP settings
+  DDP: true  # Enable distributed training
+  
+  # Logging
+  logging: true
+  verbose: true
+  train_verbose_step: 100
+  wandb_project: "ImageNet-ViT-Training"
+  
+  # Checkpointing
+  save_checkpoints: true
+  checkpoint_dir: "./checkpoints"
+  resume_from_checkpoint: false
+  checkpoint_path: null
+
+# Optimizer configuration
+optimizer:
+  optimizer_name: "AdamW"
+  lr: 0.001  # Base learning rate
+  beta1: 0.9
+  beta2: 0.999
+  weight_decay: 0.05
+  eps: 1.0e-8
+  warmup_ratio: 0.05  # Warmup for 5% of total steps
+  min_lr: 1.0e-6  # Minimum learning rate for cosine schedule
+
+# Evaluation targets (from AlgoPerf benchmark)
+targets:
+  validation_accuracy: 0.77309  # Target validation accuracy
+  test_accuracy: 0.6519  # Target test accuracy (ImageNet-v2)
+  eval_train_accuracy: null  # No specific target for eval_train
+
+# Hardware configuration
+hardware:
+  num_gpus: 8  # Number of GPUs for training
+  mixed_precision: false  # Use mixed precision training
+  
+# Hydra configuration
+hydra:
+  run:
+    dir: outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  sweep:
+    dir: multirun/${now:%Y-%m-%d}/${now:%H-%M-%S}
+    subdir: ${hydra.job.num}
+  launcher:
+    _target_: hydra._internal.core_plugins.basic_launcher.BasicLauncher
+  sweeper:
+    _target_: hydra._internal.core_plugins.basic_sweeper.BasicSweeper
+    max_batch_size: null
+  help:
+    app_name: ${hydra.job.name}
+    header: ==== ${hydra.help.app_name} ====
+    footer: ==== End of ${hydra.help.app_name} ====
+  hydra_logging:
+    version: 1
+    formatters:
+      simple:
+        format: '[%(asctime)s][HYDRA] %(message)s'
+    handlers:
+      console:
+        class: logging.StreamHandler
+        formatter: simple
+        stream: ext://sys.stdout
+    root:
+      level: INFO
+      handlers: [console]
+    loggers:
+      logging_example:
+        level: DEBUG
+    disable_existing_loggers: false
+  job_logging:
+    version: 1
+    formatters:
+      simple:
+        format: '[%(asctime)s][%(name)s][%(levelname)s] - %(message)s'
+    handlers:
+      console:
+        class: logging.StreamHandler
+        formatter: simple
+        stream: ext://sys.stdout
+      file:
+        class: logging.FileHandler
+        formatter: simple
+        filename: ${hydra.runtime.output_dir}/${hydra.job.name}.log
+    root:
+      level: INFO
+      handlers: [console, file]
+    disable_existing_loggers: false
+  env: {}
+  searchpath: []
+  callbacks: {}
+  output_subdir: .hydra
+  overrides:
+    hydra: []
+    task: []
+  job:
+    name: train_imagenet_vit
+    override_dirname:
+    id: ???
+    num: ???
+    config_name: config
+    env_set: {}
+    env_copy: []
+    config:
+      override_dirname:
+        kv_sep: '='
+        item_sep: ','
+        exclude_keys: []
+  runtime:
+    version: 1.2.0
+    cwd: null
+    config_sources:
+    - path: hydra.conf
+      schema: pkg
+      provider: hydra
+    - path: /u/kan1/algorithmic-efficiency/image_classification/config
+      schema: file
+      provider: main
+    - path: ''
+      schema: structured
+      provider: schema
+    output_dir: ???
+    choices:
+      hydra/env: default
+      hydra/callbacks: null
+      hydra/job_logging: default
+      hydra/hydra_logging: default
+      hydra/hydra_help: default
+      hydra/help: default
+      hydra/sweeper: basic
+      hydra/launcher: basic
+      hydra/output: default
+  verbose: false
   
