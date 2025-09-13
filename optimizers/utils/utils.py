@@ -116,55 +116,43 @@ def info_accumulate(model, criterion, optimizer, cfg, train_iter, logger = None)
     # optimizer.InvsersePrecond_Init()
 
 def get_lr_scheduler(optimizer, cfg, total_steps):
-    if cfg.scheduler.name == 'steplr':
-        lr_scheduler = scheduler.StepLR(optimizer, step_size = (total_steps // cfg.scheduler.decay_times), gamma = cfg.scheduler.decay_rate)
-    elif cfg.scheduler.name == 'cosineannealinglr':
-        lr_scheduler = scheduler.CosineAnnealingLR(optimizer, T_max = (total_steps - cfg.train.warmup_steps), eta_min = cfg.scheduler.eta_min * cfg.optimizer.learning_rate )
-    elif cfg.scheduler.name == 'linearlr':
-        lr_scheduler = scheduler.LinearLR(optimizer, start_factor = 1.0, end_factor = cfg.scheduler.factor, total_iters = (total_steps - cfg.train.warmup_steps))
-    elif cfg.scheduler.name == 'onecyclelr':
-        lr_scheduler = scheduler.OneCycleLR(optimizer, max_lr = cfg.optimizer.learning_rate, total_steps = total_steps, pct_start = cfg.scheduler.pct_start, div_factor= (1 / cfg.train.warmup_factor), final_div_factor= (1 /cfg.scheduler.factor))
-    elif cfg.scheduler.name == 'Plateaulr':
-        pass
-    else:
-        raise ValueError(f"Invalid scheduler: {cfg.scheduler.name} is not recognized.")
-    
+    lr_scheduler = scheduler.CosineAnnealingLR(optimizer, T_max = (total_steps - cfg.train.warmup_steps), eta_min = cfg.train.min_lr)
+
     if cfg.train.warmup_steps > 1:
         warmupscheduler = scheduler.LinearLR(optimizer, start_factor = cfg.train.warmup_factor, end_factor = 1.0, total_iters = cfg.train.warmup_steps)
     else:
         warmupscheduler = None
 
-    if cfg.scheduler.name == 'onecyclelr':
-        return lr_scheduler
-    else:
-        lr_scheduler = scheduler.SequentialLR(
-            optimizer,
-            schedulers = [warmupscheduler, lr_scheduler],
-            milestones = [cfg.train.warmup_steps]
-        )
+    lr_scheduler = scheduler.SequentialLR(
+        optimizer,
+        schedulers = [warmupscheduler, lr_scheduler],
+        milestones = [cfg.train.warmup_steps]
+    )
     return lr_scheduler
 
 def get_optimizer_and_lr_scheduler(model, criterion, train_iter, cfg, total_steps, logger = None):
-    embedding_params = []
+    Adam_params = []
     other_params = []
     other_names = []
     for name, param in model.named_parameters():
         if param.requires_grad:
-            if 'emb' in name.lower():
-                embedding_params.append(param)
+            if 'emb' in name.lower() or param.ndim == 1:
+                Adam_params.append(param)
             else:
                 other_params.append(param)
                 other_names.append(name)
-    assert len(embedding_params) >= 1, "No embedding parameters found in the model."
+    assert len(Adam_params) >= 1, "No Adam parameters found in the model."
     optimizers_list = []
-    if embedding_params:
-        embedding_optimizer = torch.optim.Adam(
-            embedding_params,
-            lr = cfg.train.embedding_learning_rate,
-            betas=(0.9, 0.99),
+    if Adam_params:
+        Adam_optimizer = torch.optim.Adam(
+            Adam_params,
+            lr = cfg.optimizer.learning_rate,
+            betas=(0.9, 0.95),
+            weight_decay=0.0,
+            eps=1e-8,
         )
-        optimizers_list.append(embedding_optimizer)
-    
+        optimizers_list.append(Adam_optimizer)
+
     if other_params:
         if cfg.optimizer.optimizer_name == 'adamw':
             optimizer = torch.optim.AdamW(
@@ -178,10 +166,6 @@ def get_optimizer_and_lr_scheduler(model, criterion, train_iter, cfg, total_step
             module = import_module(f'optimizers.{cfg.optimizer.optimizer_name}')
             optimizer_class = getattr(module, cfg.optimizer.optimizer_name)
             optimizer = optimizer_class(other_params, other_names, cfg)
-        # if cfg.optimizer.StateWarmup_steps > 0 and hasattr(optimizer, 'StateWarmup'):
-        #     print(f'Optimizer State Warmup is on!')
-        #     info_accumulate(model, criterion, optimizer, cfg, train_iter, logger = logger)
-        #     print(f'Optimizer State Warmup is done!')
         optimizers_list.append(optimizer)
     optimizer = MultiOptimizer(optimizers_list)
     lr_scheduler_list = []
@@ -190,14 +174,3 @@ def get_optimizer_and_lr_scheduler(model, criterion, train_iter, cfg, total_step
         lr_scheduler_list.append(lr_scheduler)
     print('There are {} optimizers'.format(len(optimizers_list)))
     return optimizer, lr_scheduler_list
-
-def get_paramwise_params(model):
-    paramwise_params = []
-    paramwise_names = []
-    seen_params = set()
-    for name, param in model.named_parameters():
-        if id(param) not in seen_params and param.requires_grad:
-            paramwise_names += [name.lower()]
-            paramwise_params += [param]
-            seen_params.add(id(param))
-    return paramwise_params, paramwise_names

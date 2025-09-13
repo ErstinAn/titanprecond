@@ -54,7 +54,6 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     --nproc_per_node=4 \
     main.py \
     dataset=${DATASET} \
-    scheduler=cosineannealinglr \
     model=${MODEL} \
     train.wandb_project=${WANDB_PROJECT} \
     optimizer=${OPTIMIZER} \

@@ -63,7 +63,7 @@ def main(cfg: DictConfig):
             # project=f'Train {cfg.model.model_name} on {cfg.dataset.dataset_name}',
             project=cfg.train.wandb_project,
             # project='AdaShampoo',
-            name=f'{cfg.optimizer.optimizer_name}_{timestamp}',
+            name=f'Optimizer:{cfg.optimizer.optimizer_name}_lr:{cfg.optimizer.learning_rate}_betas:({cfg.optimizer.beta1},{cfg.optimizer.beta2})_Time:{timestamp}',
             reinit=True,
             resume="never",  # 显式禁止恢复
             dir = hydra_cfg.runtime.output_dir,

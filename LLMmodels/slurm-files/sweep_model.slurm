@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=BASGO_sweep
-#SBATCH --time=6:00:00
+#SBATCH --time=24:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
@@ -38,15 +38,15 @@ import wandb
 from omegaconf import OmegaConf
 
 print('Loading sweep configuration...')
-sweep_cfg = OmegaConf.load("/u/kan1/BASGO/LLMmodels/config/wandb-sweep/sweep-block_asgo.yaml")
+sweep_cfg = OmegaConf.load("/u/kan1/BASGO/LLMmodels/config/wandb-sweep/sweep-asgo.yaml")
 sweep_cfg = OmegaConf.to_container(sweep_cfg, resolve=True)
 
 print('Creating WandB sweep...')
-sweep_id = wandb.sweep(sweep=sweep_cfg, project='basgo', entity='AdaShampoo')
+sweep_id = wandb.sweep(sweep=sweep_cfg, project='RMS_allignment', entity='AdaShampoo')
 print(f'Sweep ID: {sweep_id}')
 
-print('Starting sweep agent (3 runs)...')
-wandb.agent(sweep_id, count=3, function=None)
+print('Starting sweep agent (4 runs)...')
+wandb.agent(sweep_id, count=4, function=None)
 EOF
 
 echo ""

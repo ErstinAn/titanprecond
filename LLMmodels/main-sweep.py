@@ -51,7 +51,7 @@ def main(cfg: DictConfig):
         run = wandb.init(
             entity = 'AdaShampoo',
             project=f'Hyperparam_Tuning_{cfg.model.model_name}_{cfg.dataset.dataset_name}',
-            name=f'{cfg.optimizer.optimizer_name}_{timestamp} Tuning',
+            name=f'Optimizer:{cfg.optimizer.optimizer_name}_lr:{cfg.optimizer.learning_rate}_betas:({cfg.optimizer.beta1},{cfg.optimizer.beta2})_PredSide:{cfg.optimizer.precond_side}_Time:{timestamp}',
             dir = hydra_cfg.runtime.output_dir
         )
         wandb_config = dict(wandb.config)
@@ -115,6 +115,10 @@ def main(cfg: DictConfig):
         cfg.optimizer.l_damping = wandb_config['l_damping']
     if 'update_normalization' in wandb_config:
         cfg.optimizer.update_normalization = wandb_config['update_normalization']
+
+    # precondition side for asgo
+    if 'PredSide' in wandb_config:
+        cfg.optimizer.precond_side = wandb_config['PredSide']
 
     OmegaConf.resolve(cfg)
     if rank == 0:

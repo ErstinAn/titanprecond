@@ -2,14 +2,13 @@ defaults:
   - dataset: ???
   - model: ???
   - optimizer: ???
-  - scheduler: ???
   - _self_
 
 train:
   # General Training Parameters: 
   wandb_project: ???
-  embedding_learning_rate: 0.007
-  train_steps: 1200
+  train_steps: 2400
+  min_lr: 1e-6
   batch_size: 64
   test_batch_size: 128
   device: "cuda"
@@ -23,7 +22,7 @@ train:
   # Gradient Clipping Parameters:
   global_clip_value: 0.5
   # Learning Rate Scheduler Parameters:
-  warmup_steps: 120
+  warmup_steps: 240
   warmup_factor: 1e-3
   # validation Parameters:
   val_iters: 200

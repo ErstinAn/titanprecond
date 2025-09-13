@@ -1,11 +1,9 @@
-program: /home/yuxing6/Kang/AdaShampoo/LLMmodels/main-sweep.py
+program: /u/kan1/BASGO/LLMmodels/main-sweep.py
 method: grid
 command:
 # —————————————————— This is the compulsory params for training ——————————————————
   - 'env'
   - 'OMP_NUM_THREADS=6'
-  - 'CUDA_VISIBLE_DEVICES=0,1,2,3'
-  - 'NCCL_P2P_DISABLE=1'
   - python
   - -m
   - torch.distributed.run
@@ -13,11 +11,10 @@ command:
   - --nproc_per_node=4
   - ${program}
   - 'dataset=openwebtext'
-  - 'scheduler=cosineannealinglr'
   - 'model=gpt2'
   - 'optimizer=asgo'
  # Change steps to 600 steps to save time
-  - 'train.train_steps=1200'
+  - 'train.train_steps=2400'
   - 'train.verbose=False'
   - 'train.logging=False'
   - 'train.val_iters=200'
@@ -47,13 +44,16 @@ parameters:
   #   values: [10, 20]
     
   lr:
-    values: [1e-3, 5e-3, 1e-2, 5e-2, 1e-1]
+    values: [5e-4, 1e-3, 5e-3, 1e-2]
+  
+  PredSide:
+    values: ['right']
   
   # damping:
   #   values: [1e-10, 1e-8, 1e-6]
 
   # beta2:
-  #   values: [0.75, 0.7, 0.65, 0.6]
+  #   values: [0.95, 0.8, 0.75]
   
 #   lrscheduler_decay:
 #     values: [1e-6, 1e-5, 1e-4, 1e-3]
@@ -73,4 +73,6 @@ parameters:
   # scheduler_pct_start:
   #   values: [0.1, 0.15, 0.2, 0.3]
 
+name: right_predside_asgo_sweep
+project: RMS_allignment
 
