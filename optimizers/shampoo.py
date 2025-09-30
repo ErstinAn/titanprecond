@@ -5,6 +5,75 @@ from optimizers.utils.matrix_decom import _matrix_inverse_root_newton
 import math
 from einops import rearrange
 
+def _matrix_inverse_root_newton(
+    A,
+    epsilon=1e-10,
+    N=50,
+    tolerance = 1e-6,
+    root=4,
+    ):
+    # tolerance  tolerance = 0.03
+    """Compute matrix inverse root using coupled inverse Newton iteration.
+
+        alpha <- -1 / p
+        X <- 1/c * I
+        M <- 1/c^p * A
+        repeat until convergence
+            M' <- (1 - alpha) * I + alpha * M
+            X <- X * M'
+            M <- M'^p * M
+
+    where c = (2 |A|_F / (p + 1))^{1/p}. This ensures that |A|_2 <= |A|_F < (p + 1) c^p, which guarantees convergence.
+    We will instead use z = (p + 1) / (2 * |A|_F).
+
+    NOTE: Exponent multiplier not compatible with coupled inverse Newton iteration!
+
+    Args:
+        A (Tensor): Matrix of interest.
+        root (int): Root of interest. Any natural number.
+        epsilon (float): Adds epsilon * I to matrix before taking matrix root. (Default: 0.0)
+        max_iterations (int): Maximum number of iterations. (Default: 1000)
+        tolerance (float): Tolerance. (Default: 1e-6)
+
+    Returns:
+        A_root (Tensor): Inverse square root of matrix.
+        M (Tensor): Coupled matrix.
+        termination_flag (NewtonConvergenceFlag): Specifies convergence.
+        iteration (int): Number of iterations.
+        error (Tensor): Final error between M and I.
+
+    """
+
+    # initialize iteration, dimension, and alpha
+    iteration = 0
+    dim = A.shape[0]
+    alpha = -1 / root
+    identity = torch.eye(dim, dtype=A.dtype, device=A.device)
+
+    # add regularization
+    A_ridge = A.add(identity, alpha=epsilon)
+
+    # initialize matrices
+    A_nrm = A_ridge.norm()
+    z = (root + 1) / (2 * A_nrm)
+    X = z ** (-alpha) * identity
+    M = z * A_ridge
+    error = (M - identity).norm() / M.norm()
+
+    # main for loop
+    while error > tolerance and iteration < N:
+        iteration += 1
+        M_p = M.mul(alpha).add_(identity, alpha=(1 - alpha))
+        X = X @ M_p
+        M = torch.linalg.matrix_power(M_p, root) @ M
+        error = (M - identity).norm() / M.norm()
+
+    if torch.isnan(X).any() or torch.isinf(X).any():
+        print(f'[WARNING] NaN/Inf detected in _matrix_inverse_root_newton. Returning identity matrix.')
+        X = torch.eye(len(X)).to(X.device)
+
+    return X
+
 
 class shampoo(torch.optim.Optimizer):
     r"""Implements Shampoo Optimizer Algorithm.
@@ -35,10 +104,10 @@ class shampoo(torch.optim.Optimizer):
         Reference code: https://github.com/moskomule/shampoo.pytorch
     """
 
-    def __init__(self, model, cfg):
+    def __init__(self, params, names, cfg):
 
         defaults = dict(
-            lr=cfg.optimizer.learning_rate * cfg.train.warmup_factor,
+            lr=cfg.optimizer.learning_rate,
             momentum=cfg.optimizer.beta1,
             weight_decay=cfg.optimizer.weight_decay,
             epsilon=cfg.optimizer.damping,
@@ -47,7 +116,7 @@ class shampoo(torch.optim.Optimizer):
             inverse_order = cfg.optimizer.inverse_order
         )
         optim_groups = []
-        for name, param in model.named_parameters():
+        for name, param in zip(names, params):
             state = {
                 'name': name,
                 'params': param,
@@ -55,13 +124,7 @@ class shampoo(torch.optim.Optimizer):
             optim_groups.append(state)
         super().__init__(optim_groups, defaults)
         self.wqk_names = {"to_q", "to_k"} if cfg.optimizer.qk_layer else {}
-        try:
-            self.n_heads = cfg.model.heads
-        except:
-            self.n_heads = cfg.model.n_head
-        self.step_i = 0
-        self.epoch_i = 0
-        self.matalg_steps = cfg.optimizer.matalg_steps
+        self.n_heads = cfg.model.n_head
             
 
     def step(self, closure = None):
@@ -91,11 +154,13 @@ class shampoo(torch.optim.Optimizer):
                 if len(state) == 0:
                     state["step"] = 0
                     state['momentum_buffer'] = grad.new_zeros(grad.size())
+                    state['v_sq'] = grad.new_zeros(grad.size())
                     for dim_id, dim in enumerate(original_size):
                         state[f'precond_{dim_id}'] = grad.new_zeros(dim, dim)
                         state[f'inv_precond_{dim_id}'] = grad.new_zeros(dim, dim)
                 if momentum < 1:
                     state['momentum_buffer'].lerp_(grad, 1 - momentum)
+                    state['v_sq'].lerp_(grad * grad.conj(), 1 - beta2)
 
                 # update = state['momentum_buffer'] / (1 - momentum ** (state['step'] + 1))
                 update = state['momentum_buffer']
@@ -109,7 +174,7 @@ class shampoo(torch.optim.Optimizer):
                     state[f"precond_{dim_id}"].lerp_(grad.view(dim, -1) @ grad.view(dim,-1).t(), 1 - beta2)
                     precond = state[f"precond_{dim_id}"]
                     if state["step"] % group["update_freq"] == 0:
-                        state[f'inv_precond_{dim_id}'].copy_(_matrix_inverse_root_newton(precond, epsilon = eps, N = self.matalg_steps, root = inverse_order))
+                        state[f'inv_precond_{dim_id}'].copy_(_matrix_inverse_root_newton(precond, epsilon = eps, root = inverse_order))
                     inv_precond = state["inv_precond_{}".format(dim_id)]
                     if dim_id == order - 1:
                         # finally
@@ -122,8 +187,11 @@ class shampoo(torch.optim.Optimizer):
                         # grad (dim, -1)
                         update = update.view(transposed_size)
                 state["step"] += 1
-                p.data.add_(update.view(p.data.size()), alpha= -group["lr"])
+                adam_update = state['momentum_buffer'] / state['v_sq'].add(eps).sqrt()
+                update = (adam_update.norm() / update.norm()) * update
                 if weight_decay > 0:
                     p.data.mul_(1 - weight_decay * group["lr"])
+                p.data.add_(update.view(p.data.size()), alpha= -group["lr"])
+                
 
         return

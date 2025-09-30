@@ -51,7 +51,7 @@ def main(cfg: DictConfig):
         run = wandb.init(
             entity = 'AdaShampoo',
             project=f'Hyperparam_Tuning_{cfg.model.model_name}_{cfg.dataset.dataset_name}',
-            name=f'Optimizer:{cfg.optimizer.optimizer_name}_lr:{cfg.optimizer.learning_rate}_betas:({cfg.optimizer.beta1},{cfg.optimizer.beta2})_PredSide:{cfg.optimizer.precond_side}_Time:{timestamp}',
+            name=f'Optimizer:{cfg.optimizer.optimizer_name}_Time:{timestamp}',
             dir = hydra_cfg.runtime.output_dir
         )
         wandb_config = dict(wandb.config)
@@ -109,10 +109,8 @@ def main(cfg: DictConfig):
     if 'rank' in wandb_config:
         cfg.optimizer.rank = wandb_config['rank']
     # param in Block_asgo
-    if 'r_damping' in wandb_config:
-        cfg.optimizer.r_damping = wandb_config['r_damping']
-    if 'l_damping' in wandb_config:
-        cfg.optimizer.l_damping = wandb_config['l_damping']
+    if 'diag_eps' in wandb_config:
+        cfg.optimizer.diag_eps = wandb_config['diag_eps']
     if 'update_normalization' in wandb_config:
         cfg.optimizer.update_normalization = wandb_config['update_normalization']
 
@@ -149,8 +147,7 @@ def main(cfg: DictConfig):
     # Don't need to do special initialization for Optimizer
     
     optimizer_class, lr_scheduler_list = get_optimizer_and_lr_scheduler(
-        model, criterion, train_iter, cfg, 
-        total_steps=cfg.train.train_steps,
+        model = model, cfg = cfg, total_steps=cfg.train.train_steps
     )
 
     # Train and Validate process start:
@@ -172,10 +169,10 @@ def main(cfg: DictConfig):
             del inputs, targets, outputs, loss
             if cfg.train.global_clip_value != 0.0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
-            for lr_scheduler in lr_scheduler_list:
-                lr_scheduler.step()
             optimizer_class.step()
             optimizer_class.zero_grad(set_to_none=True)
+            for lr_scheduler in lr_scheduler_list:
+                lr_scheduler.step()
             if cfg.train.logging == True:
                 logger.info(f'This step {step} loss is {loss_acc.item()} \n')
             if cfg.train.DDP:

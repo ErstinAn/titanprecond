@@ -1,6 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=BASGO_train
-#SBATCH --time=02:00:00
+#SBATCH --job-name=BlockASGO_DiagMonitored_training
+#SBATCH --time=03:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
@@ -14,7 +14,7 @@
 #SBATCH --mail-type=all
 #SBATCH --mail-user=ka56@rice.edu
 
-# Usage: sbatch --export=MODEL=gpt2,DATASET=openwebtext,OPTIMIZER=muon,WANDB_PROJECT=debug train_model.slurm
+# Usage: sbatch --export=MODEL=gpt2,DATASET=openwebtext,OPTIMIZER=muon,WANDB_PROJECT=debug train_model.slurm 
 # OR: sbatch train_model.slurm (uses defaults)
 
 # Parse environment variables with defaults
@@ -57,6 +57,10 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     model=${MODEL} \
     train.wandb_project=${WANDB_PROJECT} \
     optimizer=${OPTIMIZER} \
+    optimizer.diag_beta2=0.0 \
+    optimizer.diag_eps=1e-4 \
+    # train.logging=false
+    train.monitor_interval=200
 
 echo ""
 echo "Training completed: $(date)"

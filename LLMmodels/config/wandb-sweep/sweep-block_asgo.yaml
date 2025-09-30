@@ -11,11 +11,10 @@ command:
   - --nproc_per_node=4
   - ${program}
   - 'dataset=openwebtext'
-  - 'scheduler=cosineannealinglr'
-  - 'model=nanogpt'
+  - 'model=gpt2'
   - 'optimizer=block_asgo'
  # Change steps to 600 steps to save time
-  - 'train.train_steps=1200'
+  - 'train.train_steps=2400'
   - 'train.verbose=False'
   - 'train.logging=False'
   - 'train.val_iters=200'
@@ -31,12 +30,15 @@ command:
   
 
 metric:
-  name: Train Step Loss
+  name: Test Loss
   goal: minimize
 
 parameters:
 #   grad_clip_value:
 #     values: [0.1, 0.5, 1.0, 5.0]
+  # Diagonal eps for numerical stability
+  diag_eps:
+    values: [1e-10, 1e-8, 1e-6, 1e-4, 1e-2, 1.0]
 
   # update_freq:
   #   values: [1, 2, 4]
@@ -44,11 +46,11 @@ parameters:
   # matalg_steps:
   #   values: [10, 20]
 
-  update_normalization:
-    values: [True]
+  # update_normalization:
+  #   values: [True]
 
-  lr:
-    values: [5e-6, 1e-5, 3e-4]
+  # lr:
+  #   values: [5e-6, 1e-5, 3e-4]
   
   # damping:
   #   values: [1e-10, 1e-8, 1e-6]
@@ -74,7 +76,6 @@ parameters:
   # scheduler_pct_start:
   #   values: [0.1, 0.15, 0.2, 0.3]
 
-entity: AdaShampoo
-name: sweep-block_asgo_with_updatenormalization
-project: basgo
+name: BlockASGO_diageps_sweep
+project: Model_GPT2|Token2.5B
 

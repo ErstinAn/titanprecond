@@ -80,57 +80,22 @@ class MultiOptimizer:
                 return getattr(opt, name)
         raise AttributeError(f"Optimizer {self.optimizers[0].__class__.__name__} has no attribute {name}")
 
-
-def info_accumulate(model, criterion, optimizer, cfg, train_iter, logger = None):
-    model.train()
-    if cfg.train.logging == True:
-        logger.info(f'==== Optimizer State Warmup Start! ==== \n')
-    if cfg.train.DDP:
-        # Get local_rank from environment variable set by torchrun
-        # Initialize the process group
-        rank = dist.get_rank()
-        local_rank = rank % torch.cuda.device_count()
-        device = torch.device(f"cuda:{local_rank}")
-        torch.cuda.set_device(device)
-    else:
-        rank = 0
-        local_rank = 0
-        device = torch.device(cfg.train.device)
-    for _ in range(cfg.optimizer.StateWarmup_steps):
-        for micro_step in range(cfg.train.gradient_accumulation_steps):
-            inputs, targets = next(train_iter)
-            inputs, targets = inputs.to(device), targets.to(device)
-            if cfg.train.logging == True:
-                logger.info(f'The first data from rank {rank} is {inputs[0,:10]} \n')
-                logger.info(f'The second data from rank {rank} is {inputs[1,:10]}\n')
-            if cfg.train.DDP:
-                model.require_backward_grad_sync = (micro_step == cfg.train.gradient_accumulation_steps - 1)
-            outputs = model(inputs)
-            loss = criterion(outputs.view(-1,outputs.size(-1)), targets.view(-1))
-            loss /= cfg.train.gradient_accumulation_steps
-            loss.backward()
-        del inputs, targets, outputs, loss
-        if cfg.train.global_clip_value != 0.0:
-            torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
-        optimizer.StateWarmup()
-    # optimizer.InvsersePrecond_Init()
-
 def get_lr_scheduler(optimizer, cfg, total_steps):
-    lr_scheduler = scheduler.CosineAnnealingLR(optimizer, T_max = (total_steps - cfg.train.warmup_steps), eta_min = cfg.train.min_lr)
 
-    if cfg.train.warmup_steps > 1:
-        warmupscheduler = scheduler.LinearLR(optimizer, start_factor = cfg.train.warmup_factor, end_factor = 1.0, total_iters = cfg.train.warmup_steps)
-    else:
-        warmupscheduler = None
+    # Warmup from near-zero (1/warmup_steps of target lr) to full learning rate
+    warmup_steps = total_steps // 10
+    warmup_start_factor = 1.0 / warmup_steps
+    warmupscheduler = scheduler.LinearLR(optimizer, start_factor=warmup_start_factor, end_factor=1.0, total_iters=warmup_steps)
+    lr_scheduler = scheduler.CosineAnnealingLR(optimizer, T_max = (total_steps - warmup_steps), eta_min = 0.02 * cfg.optimizer.learning_rate)
 
     lr_scheduler = scheduler.SequentialLR(
         optimizer,
         schedulers = [warmupscheduler, lr_scheduler],
-        milestones = [cfg.train.warmup_steps]
+        milestones = [warmup_steps]
     )
     return lr_scheduler
 
-def get_optimizer_and_lr_scheduler(model, criterion, train_iter, cfg, total_steps, logger = None):
+def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
     Adam_params = []
     other_params = []
     other_names = []

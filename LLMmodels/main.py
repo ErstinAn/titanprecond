@@ -8,10 +8,11 @@ import torch
 import torch.nn as nn
 from LLMmodels.utils.data_utils import load_train_test_loaders
 from LLMmodels.utils.utils import *
+from LLMmodels.utils.monitor_utils import TrainingMonitor
 from optimizers.utils import *
 from optimizers.utils.utils import get_optimizer_and_lr_scheduler, setup_rank_logger
 from optimizers.utils.ddp_verification import verify_data_distribution, verify_model_sync
-import wandb  
+import wandb
 import time
 import datetime
 from torch.nn.parallel import DistributedDataParallel
@@ -48,10 +49,6 @@ def main(cfg: DictConfig):
         local_rank = 0
         world_size = 1
         device = torch.device(cfg.train.device)
-    if cfg.train.logging == True:
-        logger = setup_rank_logger(rank, f'log the info from rank:{rank}')
-    else:
-        logger = None
 
     # Wandb log in and initialization
     if rank == 0:
@@ -63,7 +60,7 @@ def main(cfg: DictConfig):
             # project=f'Train {cfg.model.model_name} on {cfg.dataset.dataset_name}',
             project=cfg.train.wandb_project,
             # project='AdaShampoo',
-            name=f'Optimizer:{cfg.optimizer.optimizer_name}_lr:{cfg.optimizer.learning_rate}_betas:({cfg.optimizer.beta1},{cfg.optimizer.beta2})_Time:{timestamp}',
+            name=f'{cfg.optimizer.optimizer_name}_lr:{cfg.optimizer.learning_rate}_beta2:({cfg.optimizer.beta2})_Time:{timestamp}',
             reinit=True,
             resume="never",  # 显式禁止恢复
             dir = hydra_cfg.runtime.output_dir,
@@ -76,10 +73,6 @@ def main(cfg: DictConfig):
     if cfg.train.randomlized == True:
         # Set different seeds for different processes to ensure diversity
         seed_everything(cfg.train.seed + rank)
-    if cfg.train.logging == True:
-        logger.info(f'===== Train process starts =====')
-        logger.info(f'Model: {cfg.model.model_name}, Dataset: {cfg.dataset.dataset_name}, Optimizer: {cfg.optimizer.optimizer_name}')
-    
     # Load the model and DDP model
     warnings.filterwarnings("ignore")
     model = get_LLM_network(cfg.model).to(device)
@@ -100,12 +93,19 @@ def main(cfg: DictConfig):
     
     # Don't need to do special initialization for Optimizer
     optimizer_class, lr_scheduler_list = get_optimizer_and_lr_scheduler(
-        model = model, criterion = criterion, 
-        train_iter = train_iter, cfg = cfg, 
-        total_steps=cfg.train.train_steps, logger = logger
+        model = model, cfg = cfg, total_steps=cfg.train.train_steps
     )
-    
-    
+
+    # Initialize training monitor
+    monitor = None
+    if cfg.train.logging:
+        monitor_interval = cfg.train.get('monitor_interval', 200)
+        monitor = TrainingMonitor(monitor_interval=monitor_interval, rank=rank)
+        if rank == 0:
+            print(f"Initializing training monitor (interval={monitor_interval})...")
+            print("Registering activation hooks for monitoring...")
+            monitor.register_activation_hooks(model)
+
     if rank == 0:
         print("Training process start!")
     for step in range(cfg.train.train_steps):
@@ -115,9 +115,7 @@ def main(cfg: DictConfig):
         for micro_step in range(cfg.train.gradient_accumulation_steps):
             inputs, targets = next(train_iter)
             inputs, targets = inputs.to(device), targets.to(device)
-            if cfg.train.logging == True:
-                logger.info(f'The first data from rank {rank} is {inputs[0,:10]} \n')
-                logger.info(f'The second data from rank {rank} is {inputs[1,:10]}\n')
+            
             if cfg.train.DDP:
                 model.require_backward_grad_sync = (micro_step == cfg.train.gradient_accumulation_steps - 1)
             outputs = model(inputs)
@@ -128,12 +126,16 @@ def main(cfg: DictConfig):
         del inputs, targets, outputs, loss
         if cfg.train.global_clip_value != 0.0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
+        optimizer_class.step()
+
+        # Perform monitoring if needed (BEFORE zero_grad to capture gradients)
+        if monitor is not None:
+            monitor.full_monitoring_step(model, optimizer_class, step)
+
+        optimizer_class.zero_grad(set_to_none=True)
         for lr_scheduler in lr_scheduler_list:
             lr_scheduler.step()
-        # with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=True) as prof:
-        #     with record_function("optimizer_step"):
-        optimizer_class.step()
-        optimizer_class.zero_grad(set_to_none=True)
+
         # if rank == 0:
         #     # from collections import defaultdict
 
@@ -182,8 +184,7 @@ def main(cfg: DictConfig):
         # if rank == 0:
         #     run.log(Similarity_dict_log)
         
-        if cfg.train.logging == True:
-            logger.info(f'This step {step} loss is {loss_acc.item()} \n')
+        
         if cfg.train.DDP:
             reduced_loss = loss_acc.clone()
             dist.reduce(reduced_loss, dst = 0)
@@ -201,7 +202,7 @@ def main(cfg: DictConfig):
             lr_list = []
             for optimizer in optimizer_class.optimizers:
                 lr_list.append(optimizer.param_groups[0]['lr'])
-            run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1], "Train step": step + 1})
+            run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]}, step=step)
         if cfg.train.DDP:
             dist.barrier()
         # Do the validation on single GPU
@@ -217,9 +218,6 @@ def main(cfg: DictConfig):
                 for val_step in range(cfg.train.val_steps):
                     inputs, targets = next(val_iter)
                     inputs, targets = inputs.to(device), targets.to(device)
-                    if cfg.train.logging == True:
-                        logger.info(f'The first val data from rank {rank} is {inputs[0,:10]} \n')
-                        logger.info(f'The second val data from rank {rank} is {inputs[1,:10]}\n')
                     outputs = val_model(inputs)
                     loss = criterion(outputs.view(-1, outputs.size(-1)), targets.view(-1))
                     val_loss += loss.item()
@@ -228,12 +226,21 @@ def main(cfg: DictConfig):
                               f'val step loss: {loss.item():.3f}, '
                               f'val avg loss: {val_loss/(val_step + 1):.3f}',
                               end='\r\n', flush=True)
-                run.log({"Test Loss": val_loss / cfg.train.val_steps, "Test step": ((step + 1) // cfg.train.val_iters)})
+                run.log({"Test Loss": val_loss / cfg.train.val_steps}, step=step)
         
         # Wait for the validation to finish
         if cfg.train.DDP:
             dist.barrier()
-    
+
+    # Cleanup monitoring hooks
+    if monitor is not None and rank == 0:
+        print("Cleaning up monitoring hooks...")
+        monitor.cleanup_hooks()
+
+    # Wait for all processes to finish monitoring cleanup
+    if cfg.train.DDP:
+        dist.barrier()
+
     # 输出Line Profiler结果
     if rank == 0 and cfg.optimizer.optimizer_name == 'asgo':
         print("\n" + "="*50)

@@ -1,11 +1,9 @@
-program: /home/yuxing6/Kang/AdaShampoo/LLMmodels/main-sweep.py
+program: /u/kan1/BASGO/LLMmodels/main-sweep.py
 method: grid
 command:
 # —————————————————— This is the compulsory params for training ——————————————————
   - 'env'
   - 'OMP_NUM_THREADS=6'
-  - 'CUDA_VISIBLE_DEVICES=4,5,6,7'
-  - 'NCCL_P2P_DISABLE=1'
   - python
   - -m
   - torch.distributed.run
@@ -13,11 +11,10 @@ command:
   - --nproc_per_node=4
   - ${program}
   - 'dataset=openwebtext'
-  - 'scheduler=cosineannealinglr'
   - 'model=gpt2'
   - 'optimizer=muon'
  # Change steps to 600 steps to save time
-  - 'train.train_steps=1200'
+  - 'train.train_steps=2400'
   - 'train.verbose=False'
   - 'train.logging=False'
   - 'train.val_iters=200'
@@ -32,7 +29,7 @@ command:
   
 
 metric:
-  name: Train Step Loss
+  name: Test Loss
   goal: minimize
 
 parameters:
@@ -40,7 +37,7 @@ parameters:
 #     values: [0.1, 0.5, 1.0, 5.0]
     
   lr:
-    values: [1e-3, 5e-3, 1e-2, 5e-2, 1e-1]
+    values: [1e-4, 3e-3, 5e-3, 7e-3, 1e-2]
     
   # damping:
   #   values: [1e-8, 1e-6]
@@ -68,5 +65,8 @@ parameters:
 
   # scheduler_pct_start:
   #   values: [0.1, 0.15, 0.2, 0.3]
+
+name: muon_lrANDbeta2_sweep
+project: Model_GPT2|Token2.5B
 
 

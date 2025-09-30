@@ -52,12 +52,14 @@ class asgo(torch.optim.Optimizer):
                     m, n = grad.size(0), grad.size(1)
                     
                     # Determine preconditioning side based on dimensions
-                    if m > n:
-                        use_left_precond = False
-                    elif m < n:
-                        use_left_precond = True
-                    else:  # m == n
-                        use_left_precond = group['precond_side'] == 'left'
+                    # if m > n:
+                    #     use_left_precond = False
+                    # elif m < n:
+                    #     use_left_precond = True
+                    # else:  # m == n
+                    #     use_left_precond = group['precond_side'] == 'left'
+
+                    use_left_precond = group['precond_side'] == 'left'
                     
                     # Initialize state if needed
                     if len(state) == 0:

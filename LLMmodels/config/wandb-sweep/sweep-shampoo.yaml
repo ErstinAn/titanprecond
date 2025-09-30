@@ -1,54 +1,39 @@
-program: /home/kan1/AdaShampoo/LLMmodels/main-sweep.py
-method: random
+program: /u/kan1/BASGO/LLMmodels/main-sweep.py
+method: grid
 command:
 # —————————————————— This is the compulsory params for training ——————————————————
+  - 'env'
+  - 'OMP_NUM_THREADS=6'
   - python
+  - -m
+  - torch.distributed.run
+  - --standalone  
+  - --nproc_per_node=4
   - ${program}
-  - 'dataset=shakespeare_char'
-  - 'scheduler=onecyclelr'
-  - 'model=nanogpt'
+  - 'dataset=openwebtext'
+  - 'model=gpt2'
   - 'optimizer=shampoo'
-  - 'train.epochs=20'
+ # Change steps to 600 steps to save time
+  - 'train.train_steps=2400'
   - 'train.verbose=False'
+  - 'train.logging=False'
+  - 'train.val_iters=200'
+  - 'train.val_steps=100'
+  - 'train.DDP=True'
   
 # —————————————————— This is the hyperparams for tuning ——————————————————  
   
   
 
 metric:
-  name: val_epoch_loss
+  name: Test Loss
   goal: minimize
 
 parameters:
   lr:
-    distribution: log_uniform_values
-    min: 5e-5
-    max: 5e-3
-  
-  beta1:
-    min: 0.9
-    max: 0.99
+    values: [1e-3, 5e-3, 7e-3, 1e-2]
 
-  beta2:
-    min: 0.9
-    max: 0.99
-
-  update_freq:
-    values: [10,15, 20]
-
-  inverse_order:
-    values: [-0.5, -0.25]
-  
-  # There is NO warmup need as I choose one cyclelr scheduler
-  # warmup_steps:
-  #   values: [0, 50, 100, 200]
-
-  warmup_factor:
-    distribution: log_uniform_values
-    min: 5e-4
-    max: 1e-1
-
-  scheduler_pct_start:
-    values: [0.1, 0.15, 0.2, 0.3]
+name: shampoo_freq1_lr_sweep
+project: Model_GPT2|Token2.5B
 
 

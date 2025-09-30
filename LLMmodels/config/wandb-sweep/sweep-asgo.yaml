@@ -30,7 +30,7 @@ command:
   
 
 metric:
-  name: Train Step Loss
+  name: Test Loss
   goal: minimize
 
 parameters:
@@ -44,7 +44,7 @@ parameters:
   #   values: [10, 20]
     
   lr:
-    values: [5e-4, 1e-3, 5e-3, 1e-2]
+    values: [9e-3, 1e-2, 3e-2]
   
   PredSide:
     values: ['right']
@@ -53,7 +53,7 @@ parameters:
   #   values: [1e-10, 1e-8, 1e-6]
 
   # beta2:
-  #   values: [0.95, 0.8, 0.75]
+  #   values: [0.99, 0.9, 0.8, 0.75]
   
 #   lrscheduler_decay:
 #     values: [1e-6, 1e-5, 1e-4, 1e-3]
@@ -73,6 +73,6 @@ parameters:
   # scheduler_pct_start:
   #   values: [0.1, 0.15, 0.2, 0.3]
 
-name: right_predside_asgo_sweep
-project: RMS_allignment
+name: asgo_largerlr_sweep
+project: Model_GPT2|Token2.5B
 
