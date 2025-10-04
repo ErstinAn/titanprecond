@@ -9,6 +9,7 @@ from LLMmodels.utils.data_utils import load_train_test_loaders
 from LLMmodels.utils.utils import *
 from optimizers.utils import *
 from optimizers.utils.utils import get_optimizer_and_lr_scheduler, setup_rank_logger
+from LLMmodels.utils.monitor_utils import TrainingMonitor
 import pdb
 import wandb
 from torch import distributed as dist
@@ -108,11 +109,9 @@ def main(cfg: DictConfig):
         cfg.optimizer.matalg_steps = wandb_config['matalg_steps']
     if 'rank' in wandb_config:
         cfg.optimizer.rank = wandb_config['rank']
-    # param in Block_asgo
-    if 'diag_eps' in wandb_config:
-        cfg.optimizer.diag_eps = wandb_config['diag_eps']
-    if 'update_normalization' in wandb_config:
-        cfg.optimizer.update_normalization = wandb_config['update_normalization']
+    # param in Manifold Muon
+    if 'landing_lambda' in wandb_config:
+        cfg.optimizer.landing_lambda = wandb_config['landing_lambda']
 
     # precondition side for asgo
     if 'PredSide' in wandb_config:
@@ -150,6 +149,15 @@ def main(cfg: DictConfig):
         model = model, cfg = cfg, total_steps=cfg.train.train_steps
     )
 
+    monitor = None
+    if cfg.train.logging:
+        monitor_interval = cfg.train.get('monitor_interval', 200)
+        monitor = TrainingMonitor(monitor_interval=monitor_interval, rank=rank)
+        if rank == 0:
+            print(f"Initializing training monitor (interval={monitor_interval})...")
+            print("Registering activation hooks for monitoring...")
+            monitor.register_activation_hooks(model)
+
     # Train and Validate process start:
 
     for step in range(cfg.train.train_steps):
@@ -170,6 +178,10 @@ def main(cfg: DictConfig):
             if cfg.train.global_clip_value != 0.0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
             optimizer_class.step()
+
+            if monitor is not None:
+                monitor.full_monitoring_step(model, optimizer_class, step)
+            
             optimizer_class.zero_grad(set_to_none=True)
             for lr_scheduler in lr_scheduler_list:
                 lr_scheduler.step()

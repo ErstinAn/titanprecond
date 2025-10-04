@@ -1,12 +1,12 @@
 #!/bin/bash
-#SBATCH --job-name=BASGO_sweep
+#SBATCH --job-name=LandingLambda_sweep
 #SBATCH --time=20:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
 #SBATCH --exclusive
 #SBATCH --mem=200G
-#SBATCH --output=/u/kan1/BASGO/LLMmodels/logs/%x_%j.out
+#SBATCH --output=/u/kan1/Manifold_Muon/LLMmodels/logs/%x_%j.out
 #SBATCH --partition=ghx4
 #SBATCH --account=bfgo-dtai-gh
 #SBATCH --gpus-per-node=4
@@ -29,7 +29,7 @@ echo "CUDA_VISIBLE_DEVICES: $CUDA_VISIBLE_DEVICES"
 echo "=========================================="
 
 # Change to training directory
-cd /u/kan1/BASGO/LLMmodels
+cd /u/kan1/Manifold_Muon/LLMmodels
 
 # Start WandB sweep
 echo "Starting WandB sweep..."
@@ -38,15 +38,15 @@ import wandb
 from omegaconf import OmegaConf
 
 print('Loading sweep configuration...')
-sweep_cfg = OmegaConf.load("/u/kan1/BASGO/LLMmodels/config/wandb-sweep/sweep-block_asgo.yaml")
+sweep_cfg = OmegaConf.load("/u/kan1/Manifold_Muon/LLMmodels/config/wandb-sweep/sweep-manifoldmuon.yaml")
 sweep_cfg = OmegaConf.to_container(sweep_cfg, resolve=True)
 
 print('Creating WandB sweep...')
-sweep_id = wandb.sweep(sweep=sweep_cfg, project='Model_GPT2|Token2.5B', entity='AdaShampoo')
+sweep_id = wandb.sweep(sweep=sweep_cfg, project='Model_GPT2|Token2.5B|monitored', entity='ParameterEfficient_Landing')
 print(f'Sweep ID: {sweep_id}')
 
-print('Starting sweep agent (6 runs)...')
-wandb.agent(sweep_id, count=6, function=None)
+print('Starting sweep agent (5 runs)...')
+wandb.agent(sweep_id, count=5, function=None)
 EOF
 
 echo ""

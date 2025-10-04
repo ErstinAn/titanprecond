@@ -54,8 +54,17 @@ class TrainingMonitor:
             # Nuclear norm (sum of singular values)
             nuclear_norm = torch.sum(S).item()
 
-            # Spectral norm (largest singular value)
-            spectral_norm = S[0].item() if len(S) > 0 else 0.0
+            # RMS-RMS norm (largest singular value)
+            rms_norm = math.sqrt(tensor_cpu.size(1) / tensor_cpu.size(0)) * S[0].item() if len(S) > 0 else 0.0
+
+            # 1-RMS norm (row-wise max norm)
+            row_max_norm = torch.max(torch.norm(tensor_cpu, dim=1, p=2)).item() / math.sqrt(tensor_cpu.size(0))
+
+            # RMS → infinity norm (column-wise max norm)
+            col_max_norm = torch.max(torch.norm(tensor_cpu, dim=0, p=2)).item() * math.sqrt(tensor_cpu.size(1))
+
+            # sign norm
+            sign_norm = torch.max(torch.abs(S)).item()
 
             # Effective rank (based on entropy of normalized singular values)
             S_sum = torch.sum(S).item()
@@ -73,7 +82,10 @@ class TrainingMonitor:
 
             return {
                 f"{name}_Nuclear": nuclear_norm,
-                f"{name}_Spec": spectral_norm,
+                f"{name}_RMS": rms_norm,
+                f"{name}_row": row_max_norm,
+                f"{name}_col": col_max_norm,
+                f"{name}_Sign": sign_norm,
                 f"{name}_Erank": effective_rank
             }
 

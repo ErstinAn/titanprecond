@@ -1,0 +1,7 @@
+optimizer_name: "riemann_muon"
+learning_rate: 0.1
+weight_decay: 0.1
+beta1: 0.9
+retraction: "landing"  # "landing" or "msign"
+landing_lambda: 1e2
+projection: "msign"  # "mclip" or "msign"

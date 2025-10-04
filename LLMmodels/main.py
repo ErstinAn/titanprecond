@@ -11,7 +11,6 @@ from LLMmodels.utils.utils import *
 from LLMmodels.utils.monitor_utils import TrainingMonitor
 from optimizers.utils import *
 from optimizers.utils.utils import get_optimizer_and_lr_scheduler, setup_rank_logger
-from optimizers.utils.ddp_verification import verify_data_distribution, verify_model_sync
 import wandb
 import time
 import datetime
@@ -56,11 +55,11 @@ def main(cfg: DictConfig):
         timestamp = datetime.datetime.now().strftime("%m%d_%H%M")
         hydra_cfg = hydra.core.hydra_config.HydraConfig.get()
         run = wandb.init(
-            entity = 'AdaShampoo',
+            entity = 'ParameterEfficient_Landing',
             # project=f'Train {cfg.model.model_name} on {cfg.dataset.dataset_name}',
             project=cfg.train.wandb_project,
             # project='AdaShampoo',
-            name=f'{cfg.optimizer.optimizer_name}_lr:{cfg.optimizer.learning_rate}_beta2:({cfg.optimizer.beta2})_Time:{timestamp}',
+            name=f'{cfg.optimizer.optimizer_name}_lr:{cfg.optimizer.learning_rate}_Time:{timestamp}',
             reinit=True,
             resume="never",  # 显式禁止恢复
             dir = hydra_cfg.runtime.output_dir,
@@ -135,54 +134,6 @@ def main(cfg: DictConfig):
         optimizer_class.zero_grad(set_to_none=True)
         for lr_scheduler in lr_scheduler_list:
             lr_scheduler.step()
-
-        # if rank == 0:
-        #     # from collections import defaultdict
-
-        #     # print("=== 所有模块 Wall-Clock Time 对比 ===")
-            
-        #     # # 使用一个默认字典来收集每个模块的所有时间记录
-        #     # event_times = defaultdict(list)
-            
-        #     # # 遍历所有 profiler 事件
-        #     # for event in prof.key_averages():
-        #     #     # 将事件的 cuda_time_total (单位: 微秒) 添加到对应模块的列表中
-        #     #     if "forward_backward_grad_accumulation" in event.key:
-        #     #         event_times["Forward-Backward"].append(event.cuda_time_total)
-        #     #     elif "clip_grad_norm and lr_scheduler_step" in event.key:
-        #     #         event_times["Clip & LR"].append(event.cuda_time_total)
-        #     #     elif "optimizer_step" in event.key:
-        #     #         event_times["Optimizer Step"].append(event.cuda_time_total)
-        #     #     elif "zero_grad" in event.key:
-        #     #         event_times["Zero-Grad"].append(event.cuda_time_total)
-            
-        #     # # 对每个模块，从其所有时间记录中取最大值，这代表了其墙钟时间
-        #     # # 如果列表为空(没记录到)，则默认为0
-        #     # fb_time = max(event_times.get("Forward-Backward", [0])) / 1e6
-        #     # clip_lr_time = max(event_times.get("Clip & LR", [0])) / 1e6
-        #     # opt_time = max(event_times.get("Optimizer Step", [0])) / 1e6
-        #     # zero_grad_time = max(event_times.get("Zero-Grad", [0])) / 1e6
-
-        #     # # 打印格式化的结果，使用 .6f 保证能看到微小的非零时间
-        #     # print(f"Forward-Backward Wall-Clock Time   : {fb_time:.6f}s")
-        #     # print(f"Clip & LR Scheduler Wall-Clock Time: {clip_lr_time:.6f}s")
-        #     # print(f"Optimizer Step Wall-Clock Time     : {opt_time:.6f}s")
-        #     # print(f"Zero-Grad Wall-Clock Time          : {zero_grad_time:.6f}s")
-
-        #     # （可选）保留原来的详细表格打印
-        #     print("\n=== 详细的时间分解 ===")
-        #     print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=15)) # 建议增加 row_limit
-        #     pdb.set_trace()
-        # if cfg.train.DDP:
-        #     dist.barrier()
-        # Similarity_dict = optimizer.step()
-        # Similarity_dict_log = {}
-        # for main_key, value_list in Similarity_dict.items():
-        #     for i, value in enumerate(value_list):
-        #         flat_key = f"{main_key}/value_{i}" 
-        #         Similarity_dict_log[flat_key] = value
-        # if rank == 0:
-        #     run.log(Similarity_dict_log)
         
         
         if cfg.train.DDP:
@@ -192,8 +143,6 @@ def main(cfg: DictConfig):
                 loss_item = reduced_loss.item() / world_size
         else:
             loss_item = loss_acc.item()
-        # if step < 5:
-        #     verify_model_sync(model, rank, world_size)
         if rank == 0:
             if cfg.train.verbose and (step + 1) % (cfg.train.train_verbose_step) == 0:
                 print(f'\r[{cfg.optimizer.optimizer_name}] Step: {step + 1}, '

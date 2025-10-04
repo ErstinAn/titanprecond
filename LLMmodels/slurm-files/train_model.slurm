@@ -1,12 +1,12 @@
 #!/bin/bash
-#SBATCH --job-name=BlockASGO_DiagMonitored_training
-#SBATCH --time=03:00:00
+#SBATCH --job-name=LR0.01NormalizedRmuon_training
+#SBATCH --time=02:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
 #SBATCH --exclusive
 #SBATCH --mem=200G
-#SBATCH --output=/u/kan1/BASGO/LLMmodels/logs/%x_%j.out
+#SBATCH --output=/u/kan1/Manifold_Muon/LLMmodels/logs/%x_%j.out
 #SBATCH --partition=ghx4
 #SBATCH --account=bfgo-dtai-gh
 #SBATCH --gpus-per-node=4
@@ -45,7 +45,7 @@ echo "  GPUs: 4 (DDP training)"
 echo "=========================================="
 
 # Change to training directory
-cd /u/kan1/BASGO/LLMmodels
+cd /u/kan1/Manifold_Muon/LLMmodels
 
 # Start training with distributed setup
 echo "Starting training..."
@@ -57,9 +57,8 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     model=${MODEL} \
     train.wandb_project=${WANDB_PROJECT} \
     optimizer=${OPTIMIZER} \
-    optimizer.diag_beta2=0.0 \
-    optimizer.diag_eps=1e-4 \
-    # train.logging=false
+    optimizer.learning_rate=0.01 \
+    optimizer.retraction='msign' \
     train.monitor_interval=200
 
 echo ""

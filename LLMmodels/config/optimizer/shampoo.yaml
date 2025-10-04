@@ -1,9 +1,0 @@
-optimizer_name: "shampoo"
-learning_rate: 5e-3
-weight_decay: 0.1
-beta1: 0.9
-beta2: 0.999
-damping: 1e-10
-update_freq: 1
-inverse_order: 4
-qk_layer: False
