@@ -1,6 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=LR0.01NormalizedRmuon_training
-#SBATCH --time=02:00:00
+#SBATCH --job-name=Debug_Mmuon
+#SBATCH --time=00:30:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
@@ -56,9 +56,11 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     dataset=${DATASET} \
     model=${MODEL} \
     train.wandb_project=${WANDB_PROJECT} \
+    train.train_steps=2400 \
     optimizer=${OPTIMIZER} \
-    optimizer.learning_rate=0.01 \
-    optimizer.retraction='msign' \
+    optimizer.learning_rate=0.005 \
+    optimizer.retraction='landing' \
+    optimizer.alignment=True \
     train.monitor_interval=200
 
 echo ""

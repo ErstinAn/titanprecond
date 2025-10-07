@@ -90,6 +90,13 @@ This project includes several optimizers implemented in the `optimizers` directo
 
 The optimizers can be selected in the training configuration.
 
+## Oct.6 updates:
+- Implemented manifold Muon optimizer based on Jeremy Bernstein's blog post, using dual variable ascent.
+- Corrected the Riemannian Gradient computation in `riemann_muon.py` to follow Algorithm 4.
+- Enforced that weight matrices must be tall (m >= n) in both `riemann_muon.py` and `manifold_muon.py`.
+- Added an `alignment` parameter to optimizers for scaling updates.
+- Added new sweep configurations for `riemann_muon` and `manifold_muon` optimizers.
+
 ## License
 
 This project is licensed under the MIT License. See the `LICENSE` file for details.

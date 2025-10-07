@@ -40,9 +40,10 @@ def _matrix_clip(M):
     M2_sign = zeropower_via_PolarExpress(M.t() @ M - torch.eye(M.size(-1), device=M.device), steps = 10)
     return 0.5 * ((M_sign + M) @ M1_sign + (M_sign - M) @ M2_sign)
 
-class riemann_muon(torch.optim.Optimizer):
-    """riemann Muon optimizer.
-    Implementation of Algorithm 4 in the draft
+class manifold_muon(torch.optim.Optimizer):
+    """manifold Muon optimizer.
+    Implementation of Algorithm 5 in the draft by Jeremy Bernstein 
+    https://thinkingmachines.ai/blog/modular-manifolds/#the-shape-of-a-manifold-optimizer
 
     Some warnings:
     - This optimizer should not be used for the embedding layer, the final fully connected layer,
@@ -59,10 +60,10 @@ class riemann_muon(torch.optim.Optimizer):
         
     """
     def __init__(self, params, names, cfg):
-        defaults = dict(lr=cfg.optimizer.learning_rate, weight_decay=cfg.optimizer.weight_decay, 
-        momentum=cfg.optimizer.beta1, landing_lambda=cfg.optimizer.landing_lambda)
+        defaults = dict(lr=cfg.optimizer.learning_rate, dual_lr=cfg.optimizer.dual_lr, weight_decay=cfg.optimizer.weight_decay,
+                         momentum=cfg.optimizer.beta1, landing_lambda=cfg.optimizer.landing_lambda)
         self.retraction = cfg.optimizer.retraction
-
+        self.alignment = cfg.optimizer.alignment
         optim_groups = []
         for name, param in zip(names, params):
             state = {
@@ -80,11 +81,14 @@ class riemann_muon(torch.optim.Optimizer):
             for p in group['params']:
                 if p.grad is None:
                     continue
-                grad = p.grad
+                grad = p.grad.t() if p.grad.size(0) < p.grad.size(1) else p.grad
+                weight = p.data.t() if p.data.size(0) < p.data.size(1) else p.data
                 # Get state for this parameter
                 state = self.state[p]
                 if len(state) == 0:
                     state['momentum_buffer'] = torch.zeros_like(grad)
+                    state['update'] = torch.zeros_like(weight)
+                    state['dual_var'] = torch.zeros((weight.size(-1),weight.size(-1)), device=p.device)  # For dual variable Ascent
                     state['step'] = 0
                 
                 # Apply momentum
@@ -99,35 +103,47 @@ class riemann_muon(torch.optim.Optimizer):
                 
                 # Apply orthogonalization only for parameters with ndim >= 2
                 assert p.ndim >= 2, "This optimizer only works for parameters with ndim >= 2"
-                # Reshape 4D convolutional filters
-                if buf.ndim == 4:
-                    buf = buf.view(len(buf), -1)
                     
-                # Compute the Riemannian gradient on Stiefel manifold
-                update = buf - p.data @ buf.t() @ p.data
-                # Projection on the spectral ball
-                if self.projection == 'msign'
-                # update = _matrix_clip(update)
-                update = zeropower_via_PolarExpress(update, steps = 10)
+                # Dual Variable Ascent
+                dual_lambda = state['dual_var']
+                m1_sign = zeropower_via_PolarExpress(buf + 2 * weight @ (dual_lambda + dual_lambda.t()), steps = 10)
+                dual_update = weight.t() @ m1_sign + m1_sign.t() @ weight
+                dual_lambda.add_(dual_update, alpha=-group['dual_lr'] * group['lr'])  # dual ascent step
+                update = -group['lr'] * zeropower_via_PolarExpress((buf + 2 * weight @ (dual_lambda + dual_lambda.t())), steps = 10)
                 # Retraction step: msign or landing
                 if self.retraction == 'landing':
-                    update = update + landing_lambda * p.data @ (p.data.t() @ p.data - torch.eye(p.data.size(1), device=p.data.device))
+                    update = update + landing_lambda * weight @ (weight.t() @ weight - torch.eye(weight.size(1), device=weight.device))
                     # Reshape back if needed
-                    if p.ndim == 4:
-                        update = update.view(p.shape)
+                    # if p.ndim == 4:
+                    #     update = update.view(p.shape)
+                    state['update'].copy_(update)
+                    # Reshape the update if needed
+                    update = update.t() if p.grad.size(0) < p.grad.size(1) else update
                     state['step'] += 1
-                # bias correction
-                scale = 1 / (1 - group['momentum'] ** state['step'])
-                # Apply weight decay
-                if group['weight_decay'] > 0:
-                    p.mul_(1 - group['lr'] * group['weight_decay'])
-                # Apply the update
-                p.add_(Retraction_update, alpha=-group['lr'] * scale)
+                    # bias correction
+                    # scale = 1 / (1 - group['momentum'] ** state['step'])
+                    # Apply weight decay
+                    if group['weight_decay'] > 0:
+                        p.mul_(1 - group['lr'] * group['weight_decay'])
+                    if self.alignment:
+                        update.mul_((0.2 * math.sqrt(grad.size(0) * grad.size(1))) / (torch.linalg.matrix_norm(update, ord='fro').item()))
+                    # Apply the update
+                    p.add_(update, alpha=-group['lr'])
                 elif self.retraction == 'msign':
-                    Retraction_update = zero_power_via_PolarExpress(update, steps = 10)
-                else:
-                    raise ValueError('Unknown retraction method')
-                
-                
+                    # if p.ndim == 4:
+                    #     update = update.view(p.shape)
+                    state['update'].copy_(update)
+                    # Reshape the update if needed
+                    update = update.t() if p.grad.size(0) < p.grad.size(1) else update
+                    state['step'] += 1
+                    # Apply weight decay
+                    if group['weight_decay'] > 0:
+                        p.mul_(1 - group['lr'] * group['weight_decay'])
+                    # Apply the update
+                    if self.alignment:
+                        update.mul_((0.2 * math.sqrt(grad.size(0) * grad.size(1))) / (torch.linalg.matrix_norm(update, ord='fro').item()))
+                    p.add_(update, alpha=-group['lr'])
+                    # retraction back to the manifold
+                    p.data.copy_(zeropower_via_PolarExpress(p.data, steps = 10))     
 
         return

@@ -144,22 +144,14 @@ class TrainingMonitor:
                         for param in group['params']:
                             if param in opt.state:
                                 state = opt.state[param]
-                                if 'precond' in state:
-                                    precond_tensor = state['precond']
-                                    if precond_tensor is not None and precond_tensor.ndim == 2:
+                                if 'update' in state:
+                                    update_tensor = state['update']
+                                    if update_tensor is not None and update_tensor.ndim == 2:
                                         # Additional safety check
-                                        if precond_tensor.numel() > 0:
-                                            precond_svd = self.compute_svd_metrics(precond_tensor, f"precond_{clean_name}")
-                                            precond_metrics.update(precond_svd)
-                                if 'diag_weight' in state:
-                                    diag_weight_tensor = state['diag_weight']
-                                    if diag_weight_tensor is not None and diag_weight_tensor.ndim == 1:
-                                        # Additional safety check
-                                        if diag_weight_tensor.numel() > 0:
-                                            diag_weight_diversity = torch.sum(state['diag_weight'] * state['diag_weight'].log()).item()
-                                            diag_weight_diversity = -diag_weight_diversity / math.log(len(state['diag_weight']) + 1e-15)
-                                            diag_weight_metrics.update({f"diag_weight_diversity_{clean_name}": diag_weight_diversity})
-                                
+                                        if update_tensor.numel() > 0:
+                                            update_svd = self.compute_svd_metrics(update_tensor, f"update_{clean_name}")
+                                            precond_metrics.update(update_svd)
+
         else:
             # Single optimizer case
             if hasattr(optimizer, 'param_groups') and hasattr(optimizer, 'state'):
@@ -286,6 +278,10 @@ class TrainingMonitor:
                     all_metrics["diag_weights"] = precond_metrics["diag_weights"]
                     if self.rank == 0:
                         print(f"[Monitor] Step {step}: Diagonal Weights OK")
+                if precond_matrics["update"]:
+                    all_metrics["updates"] = precond_metrics["updates"]
+                    if self.rank == 0:
+                        print(f"[Monitor] Step {step}: Updates OK")
             except Exception as e:
                 if self.rank == 0:
                     print(f"[Monitor] Step {step}: Preconditioner monitoring failed: {e}")

@@ -12,7 +12,7 @@ command:
   - ${program}
   - 'dataset=openwebtext'
   - 'model=gpt2'
-  - 'optimizer=manifold_muon'
+  - 'optimizer=riemann_muon'
  # Change steps to 600 steps to save time
   - 'train.train_steps=2400'
   - 'train.verbose=False'
@@ -37,9 +37,10 @@ parameters:
 #     values: [0.1, 0.5, 1.0, 5.0]
     
   # lr:
-  #   values: [1e-4, 3e-3, 5e-3, 7e-3, 1e-2]
+  #   values: [5e-5, 1e-4, 5e-3, 1e-2, 5e-2]
   landing_lambda:
-    values: [1.0, 10.0, 50.0, 100.0, 500.0]
+    values: [20.0, 35.0, 50.0, 65.0, 80.0]
+
     
   # damping:
   #   values: [1e-8, 1e-6]
@@ -68,7 +69,7 @@ parameters:
   # scheduler_pct_start:
   #   values: [0.1, 0.15, 0.2, 0.3]
 
-name: LandingLambda_sweep
-project: Model_GPT2|Token2.5B|monitored
+name: RiemannianMuon_Lambda_sweep
+project: Model_GPT2|Token2.5B|Tuned
 
 
