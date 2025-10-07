@@ -127,10 +127,10 @@ class riemann_muon(torch.optim.Optimizer):
                     # Apply weight decay
                     if group['weight_decay'] > 0:
                         p.mul_(1 - group['lr'] * group['weight_decay'])
+                    state['update'].copy_(update)
                     if self.alignment:
                         update.mul_((0.2 * math.sqrt(grad.size(0) * grad.size(1))) / (torch.linalg.matrix_norm(update, ord='fro').item()))
                     # Reshape the update if needed
-                    state['update'].copy_(update)
                     update = update.t() if p.grad.size(0) < p.grad.size(1) else update
                     # Apply the update
                     p.add_(update, alpha=-group['lr'])

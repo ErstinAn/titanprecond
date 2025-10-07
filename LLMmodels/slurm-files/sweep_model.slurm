@@ -1,6 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=RMuon_Lambda_sweep
-#SBATCH --time=14:00:00
+#SBATCH --job-name=RMuon_LR_sweep
+#SBATCH --time=18:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6

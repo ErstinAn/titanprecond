@@ -16,10 +16,11 @@ command:
  # Change steps to 600 steps to save time
   - 'train.train_steps=2400'
   - 'train.verbose=False'
-  - 'train.logging=False'
+  - 'train.logging=True'
   - 'train.val_iters=200'
   - 'train.val_steps=100'
   - 'train.DDP=True'
+  - 'optimizer.alignment=False'
  # Test update freq on 0.001 learning rate
   # - 'optimizer.update_freq=16'
   # - 'optimizer.learning_rate=0.001'
@@ -36,10 +37,10 @@ parameters:
 #   grad_clip_value:
 #     values: [0.1, 0.5, 1.0, 5.0]
     
-  # lr:
-  #   values: [5e-5, 1e-4, 5e-3, 1e-2, 5e-2]
-  landing_lambda:
-    values: [20.0, 35.0, 50.0, 65.0, 80.0]
+  lr:
+    values: [5e-4, 1e-3, 5e-3, 1e-2, 5e-2]
+  # landing_lambda:
+  #   values: [20.0, 35.0, 50.0, 65.0, 80.0]
 
     
   # damping:
@@ -69,7 +70,7 @@ parameters:
   # scheduler_pct_start:
   #   values: [0.1, 0.15, 0.2, 0.3]
 
-name: RiemannianMuon_Lambda_sweep
+name: RiemannianMuon_LR_sweep
 project: Model_GPT2|Token2.5B|Tuned
 
 

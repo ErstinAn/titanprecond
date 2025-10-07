@@ -120,48 +120,38 @@ class TrainingMonitor:
 
         return {"parameters": param_metrics["parameters"], "gradients": grad_metrics["gradients"]}
 
-    def monitor_preconditioners(self, optimizer) -> Dict[str, float]:
+    def monitor_optimizer_state(self, optimizer) -> Dict[str, float]:
         """
-        Monitor preconditioner matrices in ASGO optimizer.
+        Monitor optimizer state matrices (e.g., preconditioners, updates).
 
         Returns:
-            Dictionary with preconditioner metrics
+            Dictionary with optimizer state metrics
         """
         precond_metrics = {}
+        update_metrics = {}
         diag_weight_metrics = {}
 
         if hasattr(optimizer, 'optimizers'):
-            # MultiOptimizer case - iterate through multiple optimizers
+            # MultiOptimizer case
             for opt_idx, opt in enumerate(optimizer.optimizers):
                 if hasattr(opt, 'param_groups') and hasattr(opt, 'state'):
-                    # For each parameter group in the optimizer
                     for group in opt.param_groups:
-                        # Get the parameter name from the group
                         param_name = group.get('name', f'unknown_param_{opt_idx}')
                         clean_name = param_name.replace('.', '_').replace('/', '_')
-
-                        # Find the corresponding parameter and its state
                         for param in group['params']:
                             if param in opt.state:
                                 state = opt.state[param]
                                 if 'update' in state:
                                     update_tensor = state['update']
-                                    if update_tensor is not None and update_tensor.ndim == 2:
-                                        # Additional safety check
-                                        if update_tensor.numel() > 0:
-                                            update_svd = self.compute_svd_metrics(update_tensor, f"update_{clean_name}")
-                                            precond_metrics.update(update_svd)
-
+                                    if update_tensor is not None and update_tensor.ndim == 2 and update_tensor.numel() > 0:
+                                        update_svd = self.compute_svd_metrics(update_tensor, f"update_{clean_name}")
+                                        update_metrics.update(update_svd)
         else:
             # Single optimizer case
             if hasattr(optimizer, 'param_groups') and hasattr(optimizer, 'state'):
-                # For each parameter group in the optimizer
                 for group in optimizer.param_groups:
-                    # Get the parameter name from the group
                     param_name = group.get('name', 'unknown_param')
                     clean_name = param_name.replace('.', '_').replace('/', '_')
-
-                    # Find the corresponding parameter and its state
                     for param in group['params']:
                         if param in optimizer.state:
                             state = optimizer.state[param]
@@ -171,7 +161,7 @@ class TrainingMonitor:
                                     precond_svd = self.compute_svd_metrics(precond_tensor, f"precond_{clean_name}")
                                     precond_metrics.update(precond_svd)
 
-        return {"preconditioners": precond_metrics, "diag_weights": diag_weight_metrics}
+        return {"preconditioners": precond_metrics, "updates": update_metrics, "diag_weights": diag_weight_metrics}
 
     def register_activation_hooks(self, model: nn.Module):
         """Register forward hooks for activation monitoring."""
@@ -269,7 +259,7 @@ class TrainingMonitor:
 
             # Monitor preconditioners
             try:
-                precond_metrics = self.monitor_preconditioners(optimizer)
+                precond_metrics = self.monitor_optimizer_state(optimizer)
                 if precond_metrics["preconditioners"]:
                     all_metrics["preconditioners"] = precond_metrics["preconditioners"]
                     if self.rank == 0:
@@ -278,7 +268,7 @@ class TrainingMonitor:
                     all_metrics["diag_weights"] = precond_metrics["diag_weights"]
                     if self.rank == 0:
                         print(f"[Monitor] Step {step}: Diagonal Weights OK")
-                if precond_matrics["update"]:
+                if precond_metrics["updates"]:
                     all_metrics["updates"] = precond_metrics["updates"]
                     if self.rank == 0:
                         print(f"[Monitor] Step {step}: Updates OK")

@@ -1,6 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=Debug_Mmuon
-#SBATCH --time=00:30:00
+#SBATCH --job-name=Monitored100Steps_Rmuon
+#SBATCH --time=00:45:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
@@ -58,10 +58,10 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     train.wandb_project=${WANDB_PROJECT} \
     train.train_steps=2400 \
     optimizer=${OPTIMIZER} \
-    optimizer.learning_rate=0.005 \
+    optimizer.learning_rate=0.01 \
     optimizer.retraction='landing' \
     optimizer.alignment=True \
-    train.monitor_interval=200
+    train.monitor_interval=5
 
 echo ""
 echo "Training completed: $(date)"

@@ -58,9 +58,9 @@ def main(cfg: DictConfig):
     else:
         run = None
         wandb_config = None
+
     if cfg.train.DDP:
-        dist.barrier()
-    if cfg.train.DDP:
+        dist.barrier(device_ids=[local_rank])
         obj_list = [wandb_config]
         dist.broadcast_object_list(obj_list, src=0)
         wandb_config = obj_list[0]
@@ -191,7 +191,7 @@ def main(cfg: DictConfig):
                 lr_list.append(optimizer.param_groups[0]['lr'])
             run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]}, step=step)
         if cfg.train.DDP:
-            dist.barrier()
+            dist.barrier(device_ids=[local_rank])
         # Do the validation on single GPU
         if ((step + 1) % cfg.train.val_iters == 0) and (rank == 0):
             val_loss = 0
@@ -217,7 +217,7 @@ def main(cfg: DictConfig):
         
         # Wait for the validation to finish
         if cfg.train.DDP:
-            dist.barrier()
+            dist.barrier(device_ids=[local_rank])
 
     # Cleanup monitoring hooks
     if monitor is not None and rank == 0:
@@ -226,7 +226,7 @@ def main(cfg: DictConfig):
 
     # Wait for all processes to finish monitoring cleanup
     if cfg.train.DDP:
-        dist.barrier()
+        dist.barrier(device_ids=[local_rank])
 
 
 if __name__ == "__main__":

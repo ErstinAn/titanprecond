@@ -96,6 +96,7 @@ The optimizers can be selected in the training configuration.
 - Enforced that weight matrices must be tall (m >= n) in both `riemann_muon.py` and `manifold_muon.py`.
 - Added an `alignment` parameter to optimizers for scaling updates.
 - Added new sweep configurations for `riemann_muon` and `manifold_muon` optimizers.
+- Added monitoring for the optimizer's update step, including SVD metrics, to WandB.
 
 ## License
 
