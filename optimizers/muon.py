@@ -62,6 +62,7 @@ class muon(torch.optim.Optimizer):
                 state = self.state[p]
                 if len(state) == 0:
                     state['momentum_buffer'] = torch.zeros_like(grad)
+                    state['update'] = torch.zeros_like(grad)
                     state['step'] = 0
                     if p.ndim == 1:
                         state['v'] = torch.zeros_like(grad)
@@ -93,9 +94,8 @@ class muon(torch.optim.Optimizer):
                     # u, _, vh = torch.linalg.svd(buf, full_matrices = False)
                     # update = u @ vh
                     update = zeropower_via_newtonschulz5(buf, steps = 5)
-                    
 
-                    
+                    state['update'].copy_(update)
                     # Reshape back if needed
                     if p.ndim == 4:
                         update = update.view(p.shape)

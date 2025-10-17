@@ -1,5 +1,6 @@
 from importlib import import_module
 from optimizers.utils.scheduler import *
+from optimizers.scale import SCALE
 import torch.nn as nn
 import torch.optim.lr_scheduler as scheduler
 import time
@@ -83,45 +84,56 @@ class MultiOptimizer:
 def get_lr_scheduler(optimizer, cfg, total_steps):
 
     # Warmup from near-zero (1/warmup_steps of target lr) to full learning rate
-    warmup_steps = total_steps // 10
-    warmup_start_factor = 1.0 / warmup_steps
-    warmupscheduler = scheduler.LinearLR(optimizer, start_factor=warmup_start_factor, end_factor=1.0, total_iters=warmup_steps)
+    warmup_steps = cfg.train.warmup_steps
+    warmup_start_factor = cfg.train.warmup_factor
+    if warmup_steps > 0:
+        warmupscheduler = scheduler.LinearLR(optimizer, start_factor=warmup_start_factor, end_factor=1.0, total_iters=warmup_steps)
+    else:
+        warmupscheduler = None
     lr_scheduler = scheduler.CosineAnnealingLR(optimizer, T_max = (total_steps - warmup_steps), eta_min = 0.02 * cfg.optimizer.learning_rate)
-
-    lr_scheduler = scheduler.SequentialLR(
-        optimizer,
-        schedulers = [warmupscheduler, lr_scheduler],
-        milestones = [warmup_steps]
-    )
+    if warmupscheduler is not None:
+        lr_scheduler = scheduler.SequentialLR(
+            optimizer,
+            schedulers = [warmupscheduler, lr_scheduler],
+            milestones = [warmup_steps]
+        )
     return lr_scheduler
 
 def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
-    Adam_params = []
-    other_params = []
-    other_names = []
-    for name, param in model.named_parameters():
-        if param.requires_grad:
-            if 'emb' in name.lower() or param.ndim == 1:
-                Adam_params.append(param)
-            else:
-                other_params.append(param)
-                other_names.append(name)
-    assert len(Adam_params) >= 1, "No Adam parameters found in the model."
+    matrix_params, matrix_names, emb_params, lm_head_params = model.module.get_parameter_groups()
+    col_norm_params = emb_params + lm_head_params
+    # for name, param in model.named_parameters():
+    #     if param.requires_grad:
+    #         if 'emb' in name.lower() or param.ndim == 1:
+    #             Adam_params.append(param)
+    #         else:
+    #             other_params.append(param)
+    #             other_names.append(name)
+    assert len(col_norm_params) >= 1, "No embedding and lm_head parameters found in the model."
     optimizers_list = []
-    if Adam_params:
-        Adam_optimizer = torch.optim.Adam(
-            Adam_params,
+    if col_norm_params and cfg.train.normalized_training:
+        col_optimizer = SCALE(
+            col_norm_params,
+            ['wte', 'lm_head'],
             lr = cfg.optimizer.learning_rate,
-            betas=(0.9, 0.95),
-            weight_decay=0.0,
+            wd = 0.0,
+            momentum = 0.9
+        )
+        optimizers_list.append(col_optimizer)
+    else:
+        col_optimizer = torch.optim.AdamW(
+            col_norm_params,
+            lr = cfg.optimizer.learning_rate,
+            betas=(0.9, 0.99),
+            weight_decay=0.1,
             eps=1e-8,
         )
-        optimizers_list.append(Adam_optimizer)
+        optimizers_list.append(col_optimizer)
 
-    if other_params:
+    if matrix_params:
         if cfg.optimizer.optimizer_name == 'adamw':
             optimizer = torch.optim.AdamW(
-                other_params,
+                matrix_params,
                 lr = cfg.optimizer.learning_rate,
                 betas=(cfg.optimizer.beta1, cfg.optimizer.beta2),
                 weight_decay=cfg.optimizer.weight_decay,
@@ -130,7 +142,7 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
         else:
             module = import_module(f'optimizers.{cfg.optimizer.optimizer_name}')
             optimizer_class = getattr(module, cfg.optimizer.optimizer_name)
-            optimizer = optimizer_class(other_params, other_names, cfg)
+            optimizer = optimizer_class(matrix_params, matrix_names, cfg)
         optimizers_list.append(optimizer)
     optimizer = MultiOptimizer(optimizers_list)
     lr_scheduler_list = []

@@ -5,4 +5,3 @@ beta1: 0.9
 beta2: 0.99
 damping: 1e-8
 qk_layer: False
-StateWarmup_steps: 0

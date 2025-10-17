@@ -92,11 +92,10 @@ class riemann_muon(torch.optim.Optimizer):
                     state['momentum_buffer'] = torch.zeros_like(grad)
                     state['update'] = torch.zeros_like(weight)  # For monitor the update norm
                     state['step'] = 0
-                
                 # Apply momentum
                 buf = state['momentum_buffer']
                 buf.lerp_(grad, 1 - group['momentum'])
-                
+                state['step'] += 1
                 # Skip the Nesterov momentum here to make the comparison fair
                 # if group['nesterov']:
                 #     update = grad.lerp(buf, group['momentum'])
@@ -115,21 +114,25 @@ class riemann_muon(torch.optim.Optimizer):
                     update = zeropower_via_PolarExpress(update, steps = 10)
                 else:
                     raise ValueError(f"Unknown projection method: {self.projection}")
+                
+                scale = (max(1, p.size(-2) / p.size(-1)) ** 0.5) / (1 - group['momentum'] ** state['step'])
+                update.mul_(scale)
+                update.mul_(0.2 * math.sqrt(max(p.size(-2), p.size(-1))))
+                
                 # Retraction step: msign or landing
                 if self.retraction == 'landing':
                     update = update + landing_lambda * weight @ (weight.t() @ weight - torch.eye(weight.size(1), device=weight.device))
                     # Reshape back if needed
                     # if p.ndim == 4:
                     #     update = update.view(p.shape)
-                    state['step'] += 1
                     # bias correction
                     # scale = 1 / (1 - group['momentum'] ** state['step'])
                     # Apply weight decay
                     if group['weight_decay'] > 0:
                         p.mul_(1 - group['lr'] * group['weight_decay'])
                     state['update'].copy_(update)
-                    if self.alignment:
-                        update.mul_((0.2 * math.sqrt(grad.size(0) * grad.size(1))) / (torch.linalg.matrix_norm(update, ord='fro').item()))
+                    # if self.alignment:
+                    #     update.mul_((0.2 * math.sqrt(grad.size(0) * grad.size(1))) / (torch.linalg.matrix_norm(update, ord='fro').item()))
                     # Reshape the update if needed
                     update = update.t() if p.grad.size(0) < p.grad.size(1) else update
                     # Apply the update
@@ -137,7 +140,6 @@ class riemann_muon(torch.optim.Optimizer):
                 elif self.retraction == 'msign':
                     # if p.ndim == 4:
                     #     update = update.view(p.shape)
-                    state['step'] += 1
                     # Apply weight decay
                     if group['weight_decay'] > 0:
                         p.mul_(1 - group['lr'] * group['weight_decay'])

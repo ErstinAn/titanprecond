@@ -75,6 +75,7 @@ def main(cfg: DictConfig):
     # Load the model and DDP model
     warnings.filterwarnings("ignore")
     model = get_LLM_network(cfg.model).to(device)
+    model.init_weights()
     # if rank == 0:
     #     print_paramwise_parameters(model)
     #     pdb.set_trace()
@@ -125,11 +126,10 @@ def main(cfg: DictConfig):
         del inputs, targets, outputs, loss
         if cfg.train.global_clip_value != 0.0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
-        optimizer_class.step()
-
-        # Perform monitoring if needed (BEFORE zero_grad to capture gradients)
+        # Perform monitoring if needed (BEFORE zero_grad and optimizer.step() to capture gradients)
         if monitor is not None:
             monitor.full_monitoring_step(model, optimizer_class, step)
+        optimizer_class.step()
 
         optimizer_class.zero_grad(set_to_none=True)
         for lr_scheduler in lr_scheduler_list:

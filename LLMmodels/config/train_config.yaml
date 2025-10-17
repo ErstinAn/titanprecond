@@ -15,9 +15,10 @@ train:
   logging: True
   train_verbose_step: 1
   randomlized: False
+  normalized_training: False
   seed: 42
   DDP: True
-  gradient_accumulation_steps: 8
+  gradient_accumulation_steps: 4
   # Gradient Clipping Parameters:
   global_clip_value: 0.5
   # Learning Rate Scheduler Parameters:

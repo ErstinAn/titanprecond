@@ -1,6 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=RMuon_LR_sweep
-#SBATCH --time=18:00:00
+#SBATCH --job-name=LandingMuon_Lambda_sweep
+#SBATCH --time=15:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
@@ -38,7 +38,7 @@ import wandb
 from omegaconf import OmegaConf
 
 print('Loading sweep configuration...')
-sweep_cfg = OmegaConf.load("/u/kan1/Manifold_Muon/LLMmodels/config/wandb-sweep/sweep-riemannmuon.yaml")
+sweep_cfg = OmegaConf.load("/u/kan1/Manifold_Muon/LLMmodels/config/wandb-sweep/sweep-landingmuon.yaml")
 sweep_cfg = OmegaConf.to_container(sweep_cfg, resolve=True)
 
 print('Creating WandB sweep...')

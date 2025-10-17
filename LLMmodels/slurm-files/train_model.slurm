@@ -1,6 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=Monitored100Steps_Rmuon
-#SBATCH --time=00:45:00
+#SBATCH --job-name=nanocha_StiefelInit_NOLinearWarmup_msign
+#SBATCH --time=02:30:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
@@ -57,11 +57,18 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     model=${MODEL} \
     train.wandb_project=${WANDB_PROJECT} \
     train.train_steps=2400 \
+    train.warmup_steps=0 \
+    train.warmup_factor=1.0 \
+    train.logging=True \
+    train.normalized_training=True \
     optimizer=${OPTIMIZER} \
     optimizer.learning_rate=0.01 \
-    optimizer.retraction='landing' \
+    optimizer.landing_lambda=1.0 \
     optimizer.alignment=True \
-    train.monitor_interval=5
+    optimizer.retraction=msign \
+    train.monitor_interval=200 \
+    model.normalize=True \
+    model.init='stiefel'  # 'normal' or 'stiefel'
 
 echo ""
 echo "Training completed: $(date)"

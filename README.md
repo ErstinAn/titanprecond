@@ -74,7 +74,10 @@ Manifold_Muon/
 │   ├── adamw.py        # AdamW optimizer
 │   ├── muon.py         # Muon optimizer
 │   ├── riemann_muon.py # Riemannian (Landing) Muon optimizer
-│   └── manifold_muon.py# Manifold Muon optimizer by Jeremy(Unfinished!!)
+│   ├── landing_muon.py # Landing Muon optimizer
+│   ├── lagrange_muon.py# Lagrange Muon optimizer
+│   ├── manifold_muon.py# Manifold Muon optimizer by Jeremy
+│   └── scale.py        # Scaling for optimizers
 ├── requirements.txt    # Python dependencies
 └── README.md           # This file
 ```
@@ -85,9 +88,10 @@ This project includes several optimizers implemented in the `optimizers` directo
 
 -   **AdamW**: A standard AdamW optimizer.
 -   **Muon**: An implementation of Muon that skips Nesterov momentum.
--   **Riemannian Muon**: An implementation of the Riemannian Muon optimizer on the Stiefel manifold (Algorithm 4).
--   **Manifold Muon**: An implementation of the Riemannian Muon optimizer on the Stiefel manifold (Algorithm 5, currently in development).
-
+-   **Riemannian Muon**: An implementation of the Msign/Landing of the rGrad.
+-   **Projected Muon**: An implementation of the Alternative Projection Muon.
+-   **Landing Muon**: A new implementation of the Muon update with Landing/Msign retraction optimizer.
+-   **Manifold Muon**: An implementation of the Dual Ascent method proposed in the blog 'https://thinkingmachines.ai/blog/modular-manifolds/#the-shape-of-a-manifold-optimizer'
 The optimizers can be selected in the training configuration.
 
 ## Oct.6 updates:
@@ -98,6 +102,21 @@ The optimizers can be selected in the training configuration.
 - Added new sweep configurations for `riemann_muon` and `manifold_muon` optimizers.
 - Added monitoring for the optimizer's update step, including SVD metrics, to WandB.
 
+## Oct.17 updates:
+- **Optimizer Updates**:
+    - Implemented `landing_muon.py`, Use Landing/Msign to retract the parameter back to stiefel manifold after the Muon update. To choose the retraction method: change 'retraction' in Manifold_Muon/LLMmodels/config/optimizer/landing_muon.yaml
+    - Added `scale.py` follow Algorithm in https://arxiv.org/pdf/2506.16659 with momentum
+    - Updated `manifold_muon.py`: An implementation of the Dual Ascent method proposed in the blog 'https://thinkingmachines.ai/blog/modular-manifolds/#the-shape-of-a-manifold-optimizer'
+    - Added `projected_muon.py`: An implementation of the Alternative Projection Muon.
+- **Model Updates (gpt_model.py)**:
+    - Added Stiefel manifold initialization for weight matrices (`init='stiefel'`).
+    - Implemented a configurable option to enable/disable normalization layers throughout the model.
+    - Change the GPT-2 model implementation to the repo 'https://github.com/karpathy/nanochat/blob/master/nanochat/gpt.py'
+- **Key Configuration Update**:
+    - 'Manifold_Muon/LLMmodels/config/optimizer/landing_muon.yaml': `retraction=landing` use Landing retraction, `retraction=msign` use msign retraction
+    - 'Manifold_Muon/LLMmodels/config/train_config.yaml': `normalized_training=True` use SCALE optimizer train lm_head and embedding otherwise use AdamW
+    - '/u/kan1/Manifold_Muon/LLMmodels/config/model/gpt2.yaml': `normalize= True` keep RMS normalization ortherwise remove all RMS normalization in the model
+    - '/u/kan1/Manifold_Muon/LLMmodels/config/model/gpt2.yaml': `init = stiefel` initialize weight as an Ortho matrix 
 ## License
 
 This project is licensed under the MIT License. See the `LICENSE` file for details.
