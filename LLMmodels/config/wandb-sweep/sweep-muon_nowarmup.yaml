@@ -1,0 +1,81 @@
+# program: /u/kan1/BASGO/LLMmodels/main-sweep.p
+program: /home/jasonjx/Manifold_Muon/LLMmodels/main-sweep.py
+
+
+method: grid
+command:
+# —————————————————— This is the compulsory params for training ——————————————————
+  - 'env'
+  - 'OMP_NUM_THREADS=6'
+  - python
+  - -m
+  - torch.distributed.run
+  - --standalone  
+  - --nproc_per_node=8
+  - ${program}
+  - 'dataset=openwebtext'
+  - 'model=gpt2'
+  - 'optimizer=muon'
+  - 'train.train_steps=2400'
+  - 'train.verbose=False'
+  - 'train.logging=False'
+  - 'train.val_iters=200'
+  - 'train.val_steps=100'
+  - 'train.DDP=True'
+  - 'train.normalized_training=False'
+  - 'train.monitor_interval=200'
+  - 'model.normalize=True' 
+  - 'model.init=normal'
+# Choose to use warmup 
+  - 'train.warmup_steps=0'
+  - 'train.warmup_factor=1.0'
+ # Test update freq on 0.001 learning rate
+  # - 'optimizer.update_freq=16'
+  # - 'optimizer.learning_rate=0.001'
+  
+# —————————————————— This is the hyperparams for tuning ——————————————————  
+  
+  
+
+metric:
+  name: Test Loss
+  goal: minimize
+
+parameters:
+#   grad_clip_value:
+#     values: [0.1, 0.5, 1.0, 5.0]
+    
+  lr:
+    values: [5e-4, 1e-3, 5e-3, 1e-2, 5e-2, 1e-1]
+    
+  # damping:
+  #   values: [1e-8, 1e-6]
+
+#   beta2:
+#     values: [0.8, 0.9, 0.95, 0.99]
+  
+#   lrscheduler_decay:
+#     values: [1e-6, 1e-5, 1e-4, 1e-3]
+
+  # update_freq:
+  #   values: [10,15,20]
+
+  # qk_layer:
+  #   values: [True, False]
+  
+  # # There is NO warmup need as I choose one cyclelr scheduler
+  # # warmup_steps:
+  # #   values: [0, 50, 100, 200]
+
+  # warmup_factor:
+  #   distribution: log_uniform_values
+  #   min: 1e-4
+  #   max: 1e-1
+
+  # scheduler_pct_start:
+  #   values: [0.1, 0.15, 0.2, 0.3]
+
+name: muon_withWarmup_lr_sweep
+project: NanoChat|Token2.5B|Tuned
+
+

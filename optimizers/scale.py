@@ -25,8 +25,9 @@ class SCALE(torch.optim.Optimizer):
             lam = cfg.optimizer.landing_lambda
         )
         optim_groups = []
-        for param in params:
+        for name, param in zip(names, params):
             state = {
+                'name': name,
                 'params': param,
                 'is_embed': is_embed,
                 'is_output': is_output
@@ -69,6 +70,7 @@ class SCALE(torch.optim.Optimizer):
                 if grad.ndim > 2:
                     grad = grad.view(grad.size(0), -1)
                 assert grad is not None
+                # both embedding and output parameters are tall matrix by the definition in Pytorch
                 if (is_embed or is_output):
                     grad = grad.t()
                     weight = p.data.t()
@@ -104,7 +106,8 @@ class SCALE(torch.optim.Optimizer):
                 # apply update
 
                 p.data.add_(update, alpha=-lr * scale)
-
+                if is_output:
+                    return
                 # Begin the retraction step: row_norm or landing
                 # Because weight of embedding layer is usually tall matrix, we do the row normalization for both embedding and output layer
                 if retraction != 'landing':

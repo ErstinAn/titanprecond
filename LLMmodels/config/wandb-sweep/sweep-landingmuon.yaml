@@ -1,4 +1,5 @@
-program: /u/kan1/Manifold_Muon/LLMmodels/main-sweep.py
+# program: /u/kan1/Manifold_Muon/LLMmodels/main-sweep.py
+program: /home/jasonjx/Manifold_Muon/LLMmodels/main-sweep.py
 method: grid
 command:
 # —————————————————— This is the compulsory params for training ——————————————————
@@ -8,26 +9,30 @@ command:
   - -m
   - torch.distributed.run
   - --standalone  
-  - --nproc_per_node=4
+  - --nproc_per_node=8
   - ${program}
   - 'dataset=openwebtext'
   - 'model=gpt2'
   - 'optimizer=landing_muon'
- # Change steps to 600 steps to save time
   - 'train.train_steps=2400'
   - 'train.verbose=False'
-  - 'train.logging=True'
+  - 'train.logging=False'
   - 'train.val_iters=200'
   - 'train.val_steps=100'
   - 'train.DDP=True'
-  - 'optimizer.alignment=False'
+  - 'train.normalized_training=True'
+  - 'train.monitor_interval=200'
+  - 'optimizer.retraction=msign'
+  - 'model.normalize=True' 
+  - 'model.init=debug'
+# Choose to use warmup 
+  - 'train.warmup_steps=0'
+  - 'train.warmup_factor=1.0'
  # Test update freq on 0.001 learning rate
   # - 'optimizer.update_freq=16'
   # - 'optimizer.learning_rate=0.001'
   
 # —————————————————— This is the hyperparams for tuning ——————————————————  
-  
-  
 
 metric:
   name: Test Loss
@@ -37,10 +42,10 @@ parameters:
 #   grad_clip_value:
 #     values: [0.1, 0.5, 1.0, 5.0]
     
-  # lr:
-  #   values: [5e-4, 1e-3, 5e-3, 1e-2, 5e-2]
-  landing_lambda:
-    values: [0.0, 5.0, 20.0, 50.0, 100.0]
+  lr:
+    values: [5e-4, 1e-3, 5e-3, 1e-2, 5e-2, 1e-1]
+  # landing_lambda:
+  #   values: [0.0, 5.0, 20.0, 50.0, 100.0]
 
     
   # damping:
@@ -70,7 +75,7 @@ parameters:
   # scheduler_pct_start:
   #   values: [0.1, 0.15, 0.2, 0.3]
 
-name: LandingMuon_Lambda_sweep
-project: Model_GPT2|Token2.5B|Tuned
+name: LandingMuon_wLN_sweep
+project: NanoChat|Token2.5B|Tuned
 
 

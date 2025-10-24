@@ -1,6 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=LandingMuon_Lambda_sweep
-#SBATCH --time=15:00:00
+#SBATCH --job-name=LandingMuon_debug_sweep
+#SBATCH --time=00:15:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
@@ -42,11 +42,11 @@ sweep_cfg = OmegaConf.load("/u/kan1/Manifold_Muon/LLMmodels/config/wandb-sweep/s
 sweep_cfg = OmegaConf.to_container(sweep_cfg, resolve=True)
 
 print('Creating WandB sweep...')
-sweep_id = wandb.sweep(sweep=sweep_cfg, project='Model_GPT2|Token2.5B|Tuned', entity='ParameterEfficient_Landing')
+sweep_id = wandb.sweep(sweep=sweep_cfg, project='NanoChat|Token2.5B|Tuned', entity='ParameterEfficient_Landing')
 print(f'Sweep ID: {sweep_id}')
 
-print('Starting sweep agent (5 runs)...')
-wandb.agent(sweep_id, count=5, function=None)
+print('Starting sweep agent (6 runs)...')
+wandb.agent(sweep_id, count=6, function=None)
 EOF
 
 echo ""

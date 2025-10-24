@@ -102,6 +102,8 @@ def get_lr_scheduler(optimizer, cfg, total_steps):
 def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
     matrix_params, matrix_names, emb_params, lm_head_params = model.module.get_parameter_groups()
     col_norm_params = emb_params + lm_head_params
+    # This is only for debugging
+    # matrix_params = matrix_params + lm_head_params
     # for name, param in model.named_parameters():
     #     if param.requires_grad:
     #         if 'emb' in name.lower() or param.ndim == 1:

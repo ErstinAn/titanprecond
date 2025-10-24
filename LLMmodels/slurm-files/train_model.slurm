@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=nanochat_debug
-#SBATCH --time=00:30:00
+#SBATCH --time=00:10:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
@@ -59,16 +59,17 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     model=${MODEL} \
     train.wandb_project=${WANDB_PROJECT} \
     train.train_steps=2400 \
+    train.val_iters=3 \
     train.warmup_steps=0 \
     train.warmup_factor=1.0 \
     train.logging=True \
     train.normalized_training=True \
     optimizer=${OPTIMIZER} \
-    optimizer.learning_rate=0.3 \
+    optimizer.learning_rate=0.05 \
     optimizer.retraction='msign' \
     train.monitor_interval=20 \
     model.normalize=True \
-    model.init='stiefel'  # 'normal' or 'stiefel'
+    model.init='debug'  # 'normal' or 'stiefel'
 
 echo ""
 echo "Training completed: $(date)"

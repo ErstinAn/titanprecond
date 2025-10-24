@@ -56,8 +56,15 @@ class landing_muon(torch.optim.Optimizer):
     def __init__(self, params, names, cfg):
         defaults = dict(lr=cfg.optimizer.learning_rate, weight_decay=cfg.optimizer.weight_decay, 
         momentum=cfg.optimizer.beta1, lam=cfg.optimizer.landing_lambda)
+        optim_groups = []
+        for name, param in zip(names, params):
+            state = {
+                'name': name,
+                'params': param,
+            }
+            optim_groups.append(state)  
         self.retraction = cfg.optimizer.retraction
-        super().__init__(params, defaults)
+        super().__init__(optim_groups, defaults)
 
     @torch.no_grad()
     def step(self, closure = None):
