@@ -183,8 +183,10 @@ class GPT(nn.Module):
             assert self.lm_head.weight.data.size(0) > self.lm_head.weight.data.size(1), "lm_head must have shape (vocab_size, n_embd) with vocab_size > n_embd for orthogonal init"
             assert self.transformer.wte.weight.data.size(0) > self.transformer.wte.weight.data.size(1), "wte must have shape (vocab_size, n_embd) with vocab_size > n_embd for orthogonal init"
             with torch.no_grad():
-                self.lm_head.weight.copy_(F.normalize(self.lm_head.weight, p=2, dim=1))
-                self.transformer.wte.weight.copy_(F.normalize(self.transformer.wte.weight, p=2, dim=1))
+                output_scale = 1 / math.sqrt(self.lm_head.weight.size(1))
+                emb_scale = math.sqrt(self.transformer.wte.weight.size(1))
+                self.lm_head.weight.copy_(output_scale * F.normalize(self.lm_head.weight, p=2, dim=1))
+                self.transformer.wte.weight.copy_(emb_scale * F.normalize(self.transformer.wte.weight, p=2, dim=1))
         else:
             raise NotImplementedError(f"Initialization method {self.config.init} not implemented")
         # init the rotary embeddings
@@ -207,14 +209,15 @@ class GPT(nn.Module):
         if isinstance(module, nn.Linear) and 'lm_head' not in module._get_name().lower():
             with torch.no_grad():
                 weight = module.weight.data
+                scale = math.sqrt(weight.size(-2) / weight.size(-1))
                 if module.weight.size(0) >= module.weight.size(1):
                     # tall matrix (m >= n)
                     q, _ = torch.linalg.qr(weight.to(torch.float32), mode='reduced')
-                    module.weight.copy_(q.to(module.weight.dtype))
+                    module.weight.copy_(scale * q.to(module.weight.dtype))
                 else:
                     # wide matrix (m < n)
                     q, _ = torch.linalg.qr(weight.t().to(torch.float32), mode='reduced')
-                    module.weight.copy_(q.t().to(module.weight.dtype))
+                    module.weight.copy_(scale * q.t().to(module.weight.dtype))
             if module.bias is not None:
                 torch.nn.init.zeros_(module.bias)
         # elif isinstance(module, nn.Embedding) or 'lm_head' in module._get_name().lower():

@@ -1,13 +1,13 @@
 #!/bin/bash
-#SBATCH --job-name=nanocha_StiefelInit_NOLinearWarmup_msign
-#SBATCH --time=02:30:00
+#SBATCH --job-name=nanochat_debug
+#SBATCH --time=00:30:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
 #SBATCH --exclusive
 #SBATCH --mem=200G
 #SBATCH --output=/u/kan1/Manifold_Muon/LLMmodels/logs/%x_%j.out
-#SBATCH --partition=ghx4
+#SBATCH --partition=ghx4-interactive
 #SBATCH --account=bfgo-dtai-gh
 #SBATCH --gpus-per-node=4
 #SBATCH --gpu-bind=verbose,closest
@@ -24,8 +24,10 @@ OPTIMIZER=${OPTIMIZER:-asgo}
 WANDB_PROJECT=${WANDB_PROJECT:-debug}
 
 # Load system modules
-module load cuda/12.4.0
+# Note: python/miniforge3_pytorch/2.7.0 is compiled for CUDA 12.6, so we use that version
 module load python/miniforge3_pytorch/2.7.0
+# CUDA 12.6 will be automatically loaded by the python module
+
 
 # Job information
 echo "=========================================="
@@ -62,11 +64,9 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     train.logging=True \
     train.normalized_training=True \
     optimizer=${OPTIMIZER} \
-    optimizer.learning_rate=0.01 \
-    optimizer.landing_lambda=1.0 \
-    optimizer.alignment=True \
-    optimizer.retraction=msign \
-    train.monitor_interval=200 \
+    optimizer.learning_rate=0.3 \
+    optimizer.retraction='msign' \
+    train.monitor_interval=20 \
     model.normalize=True \
     model.init='stiefel'  # 'normal' or 'stiefel'
 

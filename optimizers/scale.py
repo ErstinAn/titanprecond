@@ -1,29 +1,35 @@
 import torch
 import math
 
+
+
 class SCALE(torch.optim.Optimizer):
     """
      SCALE: Stochastic Column-normalized Last-layer Momentum Optimizer
     """
 
     def __init__(self, 
-                params,
+                params, 
                 names, 
-                lr=1e-4,
-                wd=0.0,
-                momentum=0.9):
+                cfg,
+                is_embed = False,
+                is_output = False
+                ):
 
 
         defaults = dict(
-            lr=lr,
-            wd=wd,
-            momentum=momentum,
+            lr=cfg.optimizer.learning_rate,
+            wd=cfg.optimizer.weight_decay,
+            momentum=cfg.optimizer.beta1,
+            retraction=cfg.optimizer.retraction,
+            lam = cfg.optimizer.landing_lambda
         )
         optim_groups = []
-        for name, param in zip(names, params):
+        for param in params:
             state = {
-                'name': name,
                 'params': param,
+                'is_embed': is_embed,
+                'is_output': is_output
             }
             optim_groups.append(state)
         super().__init__(optim_groups, defaults)
@@ -46,29 +52,33 @@ class SCALE(torch.optim.Optimizer):
             #############################
             #   Main+Secondary Params   #
             #############################
-            name = group["name"]
             lr = group["lr"]
             wd = group["wd"]
             momentum = group["momentum"]
-
+            is_embed = group["is_embed"]
+            is_output = group["is_output"]
+            lam = group["lam"]
+            retraction = group["retraction"]
+            assert is_embed or is_output, "SCALE optimizer should only be used for embedding or output layer"
             for p in group["params"]:
                 # sanity check
                 grad = p.grad
+                weight = p.data
                 if grad is None:
                     continue
                 if grad.ndim > 2:
                     grad = grad.view(grad.size(0), -1)
                 assert grad is not None
-                if p.grad.size(0) > p.grad.size(1):
+                if (is_embed or is_output):
                     grad = grad.t()
-                
-                assert grad.size(0) < grad.size(1), "This optimizer only do the column normalization for parameters with shape (m,n) where m < n"
+                    weight = p.data.t()
+                    assert grad.size(0) < grad.size(1), "This optimizer only do the column normalization for parameters with shape (m,n) where m < n"
                 
                 # calc update
                 state = self.state[p]
                 if len(state) == 0:
                     state['momentum_buffer'] = torch.zeros_like(grad)
-                    state['update'] = torch.zeros_like(p.data)  # For monitor the update norm
+                    state['update'] = torch.zeros_like(p.grad.data)  # For monitor the update norm
                     state['step'] = 0
                 
                 buf = state['momentum_buffer']
@@ -77,31 +87,45 @@ class SCALE(torch.optim.Optimizer):
                 col_norm = torch.norm(buf, dim=0, p=2, keepdim=True)
                 assert col_norm.size(-1) == grad.size(1), "Mismatch in column dimensions"
                 update = buf / col_norm.clamp_min_(1e-8)
-                try:
-                    state['update'].copy_(update)
-                except:
-                    state['update'].copy_(update.t())
-                update.mul_(math.sqrt(grad.size(0)))
-                update = update.t()
-                # if self.alignment:
-                # update.mul_((0.2 * math.sqrt(grad.size(0) * grad.size(1))) / (torch.linalg.matrix_norm(update, ord='fro').item()))
-                bias_correction = 1 - momentum ** state['step']
+                # Do the bias correction and spectral condition here
+                if is_embed:
+                    scale = math.sqrt(grad.size(0)) / (1 - momentum ** state['step'])
+                elif is_output:
+                    scale = 1 / (math.sqrt(grad.size(0)) * (1 - momentum ** state['step']))
+                else:
+                    scale = math.sqrt(grad.size(0)) / (math.sqrt(grad.size(1)) * (1 - momentum ** state['step']))
+                if (is_embed or is_output):
+                    update = update.t()
+                state['update'].copy_(update)
                 # apply weight decay
                 if wd > 0:
                     p.data.mul_(1 - lr * wd)
-                # RMS alignment
-                # update.mul_((0.2 * math.sqrt(p.grad.size(0) * p.grad.size(1))) / (torch.linalg.matrix_norm(update, ord='fro').item()))
 
                 # apply update
 
-                p.data.add_(update, alpha=-lr / bias_correction)
+                p.data.add_(update, alpha=-lr * scale)
 
-                # re-normalize weight
-                if p.data.size(0) > p.data.size(1):
-                    weight_norm = torch.norm(p.data, dim = 1, p = 2, keepdim=True)
+                # Begin the retraction step: row_norm or landing
+                # Because weight of embedding layer is usually tall matrix, we do the row normalization for both embedding and output layer
+                if retraction != 'landing':
+                    if is_embed:
+                        p.data.div_(torch.norm(p.data, dim=1, p=2, keepdim=True).clamp_min_(1e-8))
+                        p.data.mul_(math.sqrt(p.data.size(1)))
+                    elif is_output:
+                        p.data.div_(torch.norm(p.data, dim=1, p=2, keepdim=True).clamp_min_(1e-8))
+                        p.data.div_(math.sqrt(p.data.size(1)))
+                    else:
+                        p.data.div_(torch.norm(p.data, dim=0, p=2, keepdim=True).clamp_min_(1e-8))
+                        raise NotImplementedError("Other layers should not use SCALE optimizer.")
+                elif retraction == 'landing':
+                    assert lam > 0, "Landing lambda should be positive for landing retraction."
+                    if is_embed:
+                        landing_update = (torch.sum(p.data * p.data, dim=1, keepdim=True) - p.data.size(1)) * p.data
+                        p.data.add_(landing_update, alpha=-lam * lr)
+                    elif is_output:
+                        landing_update = (torch.sum(p.data * p.data, dim=1, keepdim=True) - 1 / p.data.size(1)) * p.data
+                        p.data.add_(landing_update, alpha=-lam * lr)
                 else:
-                    weight_norm = torch.norm(p.data, dim = 0, p = 2, keepdim=True)
-                weight_norm = weight_norm.clamp_min_(1e-8)
-                p.data.div_(weight_norm)
+                    raise NotImplementedError(f"Retraction {self.retraction} not implemented.")
 
-        return 
+        return

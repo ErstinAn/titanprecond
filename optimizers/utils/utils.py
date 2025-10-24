@@ -111,15 +111,21 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
     #             other_names.append(name)
     assert len(col_norm_params) >= 1, "No embedding and lm_head parameters found in the model."
     optimizers_list = []
-    if col_norm_params and cfg.train.normalized_training:
-        col_optimizer = SCALE(
-            col_norm_params,
-            ['wte', 'lm_head'],
-            lr = cfg.optimizer.learning_rate,
-            wd = 0.0,
-            momentum = 0.9
+    if cfg.train.normalized_training:
+        emb_optimizer = SCALE(
+            emb_params,
+            ['wte'],
+            cfg,
+            is_embed = True,
         )
-        optimizers_list.append(col_optimizer)
+        optimizers_list.append(emb_optimizer)
+        output_optimizer = SCALE(
+            lm_head_params,
+            ['lm_head'],
+            cfg,
+            is_output = True,
+        )
+        optimizers_list.append(output_optimizer)
     else:
         col_optimizer = torch.optim.AdamW(
             col_norm_params,
