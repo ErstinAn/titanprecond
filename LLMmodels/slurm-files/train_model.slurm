@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=nanochat_debug
+#SBATCH --job-name=nanochat_muon
 #SBATCH --time=00:10:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
@@ -59,14 +59,15 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     model=${MODEL} \
     train.wandb_project=${WANDB_PROJECT} \
     train.train_steps=2400 \
-    train.val_iters=3 \
-    train.warmup_steps=0 \
-    train.warmup_factor=1.0 \
+    train.batch_size=64 \
+    train.warmup_steps=240 \
+    train.warmup_factor=0.001 \
     train.logging=True \
     train.normalized_training=True \
     optimizer=${OPTIMIZER} \
-    optimizer.learning_rate=0.05 \
+    optimizer.learning_rate=0.005 \
     optimizer.retraction='msign' \
+    optimizer.use_rgrad=True \
     train.monitor_interval=20 \
     model.normalize=True \
     model.init='debug'  # 'normal' or 'stiefel'

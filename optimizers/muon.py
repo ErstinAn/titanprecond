@@ -102,9 +102,10 @@ class muon(torch.optim.Optimizer):
                     elif any(qkname in group['name'] for qkname in self.wqk_names):
                         update = rearrange(update, 'h n d -> n (h d)', h = self.n_heads)
                     state['step'] += 1
+                    update = update / (1 - group['momentum'] ** state['step'])
                     update = (0.2 * math.sqrt(max(p.size(-2), p.size(-1))) * update)
                     # Apply the scaled update
-                    scale = (max(1, p.size(-2) / p.size(-1)) ** 0.5) / (1 - group['momentum'] ** state['step'])
+                    # scale = (max(1, p.size(-2) / p.size(-1)) ** 0.5) / (1 - group['momentum'] ** state['step'])
                 else:
                     raise ValueError('Missing Training Param')
                     
@@ -114,6 +115,6 @@ class muon(torch.optim.Optimizer):
                     p.mul_(1 - group['lr'] * group['weight_decay'])
                 
                 # Apply the update
-                p.add_(update, alpha=-group['lr'] * scale)
+                p.add_(update, alpha=-group['lr'])
 
         return

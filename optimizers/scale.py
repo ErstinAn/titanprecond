@@ -110,24 +110,30 @@ class SCALE(torch.optim.Optimizer):
                     return
                 # Begin the retraction step: row_norm or landing
                 # Because weight of embedding layer is usually tall matrix, we do the row normalization for both embedding and output layer
-                if retraction != 'landing':
+                if retraction == 'msign':
                     if is_embed:
                         p.data.div_(torch.norm(p.data, dim=1, p=2, keepdim=True).clamp_min_(1e-8))
                         p.data.mul_(math.sqrt(p.data.size(1)))
                     elif is_output:
-                        p.data.div_(torch.norm(p.data, dim=1, p=2, keepdim=True).clamp_min_(1e-8))
-                        p.data.div_(math.sqrt(p.data.size(1)))
+                        raise NotImplementedError("Output layer should not use msign retraction.")
                     else:
                         p.data.div_(torch.norm(p.data, dim=0, p=2, keepdim=True).clamp_min_(1e-8))
                         raise NotImplementedError("Other layers should not use SCALE optimizer.")
+                elif retraction == 'mclip':
+                    if is_embed:
+                        scale = math.sqrt(p.data.size(1))
+                        p.data.mul_(torch.clamp(scale / (torch.norm(p.data, p=2, dim=1, keepdim=True) + 1e-6), max=1.0))
+                    elif is_output:
+                        raise NotImplementedError("Output layer should not use mclip retraction.")
+                    else:
+                        p.data.copy_(mclip(p.data, -1, 1))
                 elif retraction == 'landing':
                     assert lam > 0, "Landing lambda should be positive for landing retraction."
                     if is_embed:
                         landing_update = (torch.sum(p.data * p.data, dim=1, keepdim=True) - p.data.size(1)) * p.data
                         p.data.add_(landing_update, alpha=-lam * lr)
                     elif is_output:
-                        landing_update = (torch.sum(p.data * p.data, dim=1, keepdim=True) - 1 / p.data.size(1)) * p.data
-                        p.data.add_(landing_update, alpha=-lam * lr)
+                        raise NotImplementedError("Output layer should not use landing retraction.")
                 else:
                     raise NotImplementedError(f"Retraction {self.retraction} not implemented.")
 

@@ -6,7 +6,7 @@ from einops import rearrange
 from itertools import repeat  
 
 # PolarExpress follows https://arxiv.org/abs/2505.16932
-def zeropower_via_PolarExpress(G: torch.Tensor , steps: int) -> torch.Tensor: 
+def zeropower_via_PolarExpress(G: torch.Tensor , steps=10) -> torch.Tensor: 
     assert G.ndim >= 2 
     coeffs_list = [
     (8.28721201814563, -23.595886519098837, 17.300387312530933), 
@@ -20,8 +20,8 @@ def zeropower_via_PolarExpress(G: torch.Tensor , steps: int) -> torch.Tensor:
     ]  
     # safety factor for numerical stability (but exclude last polynomial) 
     coeffs_list = [(a / 1.01, b / 1.01**3, c / 1.01**5) for (a, b, c) in coeffs_list [:-1]] + [coeffs_list [-1]]
-    # X = G.float()
-    X = G.bfloat16() # for speed 
+    X = G.float()
+    # X = G.bfloat16() # for speed 
     if G.size(-2) > G.size(-1): 
         X = X.mT # this reduces FLOPs 
     X = X / (X.norm(dim=(-2, -1), keepdim=True) * 1.01) 
@@ -32,6 +32,13 @@ def zeropower_via_PolarExpress(G: torch.Tensor , steps: int) -> torch.Tensor:
         X = a * X + B @ X # X <- aX + bXˆ3 + cXˆ5 
     if G.size(-2) > G.size(-1): X = X.mT 
     return X 
+
+def mclip(X, min_value, max_value):
+    m, n = X.size()
+    Identity = torch.eye(n, device=X.device, dtype=X.dtype)
+    ms = zeropower_via_PolarExpress(X)
+    return 0.5 * (min_value*ms - X) @ zeropower_via_PolarExpress(- min_value**2 * Identity - X.T @ X) - \
+    0.5 * (max_value*ms - X) @ zeropower_via_PolarExpress(max_value**2 * Identity - X.T @ X)
 
 
 class landing_muon(torch.optim.Optimizer):
@@ -64,6 +71,7 @@ class landing_muon(torch.optim.Optimizer):
             }
             optim_groups.append(state)  
         self.retraction = cfg.optimizer.retraction
+        self.use_rgrad = cfg.optimizer.use_rgrad
         super().__init__(optim_groups, defaults)
 
     @torch.no_grad()
@@ -92,7 +100,10 @@ class landing_muon(torch.optim.Optimizer):
                 assert p.ndim >= 2, "This optimizer now only works for parameters with ndim >= 2"
                 assert weight.size(0) >= weight.size(1), "This optimizer works for parameters with m >= n"
                 # Muon update
-                update = zeropower_via_PolarExpress(buf, steps = 10)
+                if self.use_rgrad:
+                    update = (torch.eye(weight.size(0), device=p.data.device) - weight @ weight.t()) @ buf + 0.5 * weight @ (weight.t() @ buf - buf.t() @ weight)
+                else:
+                    update = zeropower_via_PolarExpress(buf, steps = 10)
                 state['update'].copy_(update)
                 # Get the scale from spectral condition \sqrt(d_out / d_in)
                 scale = (p.size(-2) / p.size(-1)) ** 0.5 / (1 - group['momentum'] ** state['step'])
@@ -109,9 +120,14 @@ class landing_muon(torch.optim.Optimizer):
                     landing_update = landing_update.t() if p.grad.size(0) < p.grad.size(1) else landing_update
                     # Apply the update
                     p.add_(landing_update, alpha=-lam * group['lr'])
-                else:
+                elif self.retraction == 'msign':
                     scale = math.sqrt(p.size(-2) / p.size(-1))
                     # retraction back to the manifold
                     p.data.copy_(scale * zeropower_via_PolarExpress(p.data, steps = 10))
+                elif self.retraction == 'mclip':
+                    scale = math.sqrt(p.size(-2) / p.size(-1))
+                    p.data.copy_(mclip(p.data, -scale, scale))
+                else:
+                    raise ValueError(f"Unknown retraction method: {self.retraction}")
 
         return

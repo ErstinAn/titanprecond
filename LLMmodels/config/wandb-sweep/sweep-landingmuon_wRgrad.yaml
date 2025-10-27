@@ -16,13 +16,14 @@ command:
   - 'optimizer=landing_muon'
   - 'train.train_steps=2400'
   - 'train.verbose=False'
-  - 'train.logging=False'
+  - 'train.logging=True'
   - 'train.val_iters=200'
   - 'train.val_steps=100'
   - 'train.DDP=True'
   - 'train.normalized_training=True'
   - 'train.monitor_interval=200'
   - 'optimizer.retraction=msign'
+  - 'optimizer.use_rgrad=True'
   - 'model.normalize=False' 
   - 'model.init=debug'
 # Choose to use warmup 
@@ -75,7 +76,7 @@ parameters:
   # scheduler_pct_start:
   #   values: [0.1, 0.15, 0.2, 0.3]
 
-name: LandingMuon_woLN_lr_sweep
+name: LandingMuon_wRgrad_lr_sweep
 project: NanoChat|Token2.5B|Tuned
 
 

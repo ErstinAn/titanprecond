@@ -5,5 +5,5 @@ n_head: 6
 block_size: 512
 n_embd: 768
 normalize: True
-init: 'stiefel'  # 'normal', 'stiefel'
+init: 'normal'  # 'normal', 'stiefel'
 vocab_size: ${dataset.vocab_size}
