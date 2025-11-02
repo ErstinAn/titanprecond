@@ -4,6 +4,6 @@ n_layers: 12
 n_head: 6
 block_size: 512
 n_embd: 768
-normalize: True
+normalize_layer: True
 init: 'normal'  # 'normal', 'stiefel'
 vocab_size: ${dataset.vocab_size}

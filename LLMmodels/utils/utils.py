@@ -38,3 +38,8 @@ def seed_everything(seed):
     torch.backends.cudnn.benchmark = False
     # torch.backends.cudnn.enabled = False
     return 
+
+def print0(s="",**kwargs):
+    ddp_rank = int(os.environ.get('RANK', 0))
+    if ddp_rank == 0:
+        print(s, **kwargs)

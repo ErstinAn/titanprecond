@@ -9,6 +9,7 @@ import torch.nn as nn
 from LLMmodels.utils.data_utils import load_train_test_loaders
 from LLMmodels.utils.utils import *
 from LLMmodels.utils.monitor_utils import TrainingMonitor
+from LLMmodels.utils.nan_detector import NaNDetector
 from optimizers.utils import *
 from optimizers.utils.utils import get_optimizer_and_lr_scheduler, setup_rank_logger
 import wandb
@@ -98,7 +99,7 @@ def main(cfg: DictConfig):
 
     # Initialize training monitor
     monitor = None
-    if cfg.train.logging:
+    if cfg.train.monitor_enabled:
         monitor_interval = cfg.train.get('monitor_interval', 200)
         monitor = TrainingMonitor(monitor_interval=monitor_interval, rank=rank)
         if rank == 0:
@@ -106,30 +107,73 @@ def main(cfg: DictConfig):
             print("Registering activation hooks for monitoring...")
             monitor.register_activation_hooks(model)
 
+    # Initialize NaN detector (especially important when model.normalize=False)
+    enable_nan_detection = cfg.train.get('enable_nan_detection', True)
+    nan_detector = NaNDetector(enabled=enable_nan_detection, verbose=True, rank=rank)
+    if rank == 0 and enable_nan_detection:
+        print(f"NaN detection enabled. Will check for numerical instabilities during training.")
+        print(f"This is especially important when we remove layer normalization.")
+
+
+    if cfg.train.use_bf16 and rank == 0:
+        print(f"\n{'='*80}")
+        print(f"Mixed Precision Training Enabled (BFloat16)")
+        print(f"{'='*80}")
+        print(f"  Autocast dtype: torch.bfloat16")
+        print(f"  Expected memory reduction: ~20-25%")
+        print(f"  Expected speedup: ~1.3-1.5x on A100/H100")
+        print(f"{'='*80}\n")
+    elif rank == 0:
+        print(f"Mixed precision training disabled (using FP32)")
+
     if rank == 0:
         print("Training process start!")
+
     for step in range(cfg.train.train_steps):
         # print(f'The step is {step}')
         model.train()
         loss_acc = 0
+
         for micro_step in range(cfg.train.gradient_accumulation_steps):
             inputs, targets = next(train_iter)
             inputs, targets = inputs.to(device), targets.to(device)
-            
+
             if cfg.train.DDP:
                 model.require_backward_grad_sync = (micro_step == cfg.train.gradient_accumulation_steps - 1)
-            outputs = model(inputs)
-            loss = criterion(outputs.view(-1,outputs.size(-1)), targets.view(-1))
-            loss /= cfg.train.gradient_accumulation_steps
+
+            # Forward pass with mixed precision
+            with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
+                outputs = model(inputs)
+                loss = criterion(outputs.view(-1,outputs.size(-1)), targets.view(-1))
+
+            # Scale loss for gradient accumulation
+            loss = loss / cfg.train.gradient_accumulation_steps
+
+            # Basic NaN check (only if enabled)
+            if nan_detector.enabled and (torch.isnan(loss).any() or torch.isinf(loss).any()):
+                if rank == 0:
+                    print(f"NaN/Inf detected at step {step}, micro_step {micro_step}")
+                sys.exit(1)
+
             loss_acc += loss.detach()
+
+            # Backward pass
             loss.backward()
+
         del inputs, targets, outputs, loss
+
+        # Gradient clipping
         if cfg.train.global_clip_value != 0.0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
+
+
         # Perform monitoring if needed (BEFORE zero_grad and optimizer.step() to capture gradients)
         if monitor is not None:
             monitor.full_monitoring_step(model, optimizer_class, step)
+
+        # Optimizer step
         optimizer_class.step()
+
 
         optimizer_class.zero_grad(set_to_none=True)
         for lr_scheduler in lr_scheduler_list:

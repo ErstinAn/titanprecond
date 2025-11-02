@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=nanochat_muon
+#SBATCH --job-name=nanochat_muon_fp32
 #SBATCH --time=00:10:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
@@ -59,18 +59,16 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     model=${MODEL} \
     train.wandb_project=${WANDB_PROJECT} \
     train.train_steps=2400 \
-    train.batch_size=64 \
+    train.batch_size=32 \
     train.warmup_steps=240 \
-    train.warmup_factor=0.001 \
-    train.logging=True \
-    train.normalized_training=True \
+    train.warmup_factor=1e-3 \
+    train.monitor_enabled=True \
     optimizer=${OPTIMIZER} \
-    optimizer.learning_rate=0.005 \
-    optimizer.retraction='msign' \
-    optimizer.use_rgrad=True \
-    train.monitor_interval=20 \
-    model.normalize=True \
-    model.init='debug'  # 'normal' or 'stiefel'
+    optimizer.learning_rate=0.01 \
+    train.monitor_interval=200 \
+    train.use_bf16=True \
+    model.normalize_layer=True \
+    model.init='stiefel'  # 'normal' or 'stiefel'
 
 echo ""
 echo "Training completed: $(date)"

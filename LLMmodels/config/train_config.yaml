@@ -5,30 +5,33 @@ defaults:
   - _self_
 
 train:
-  # General Training Parameters: 
+  # Wandb Parameters:
   wandb_project: ???
+  # ------------------------------------------------------------------
+  # Training Parameters: 
   train_steps: 2400
   batch_size: 32
   test_batch_size: 128
   device: "cuda"
-  verbose: false
-  logging: True
+  verbose: false # Enable detailed training logs
+  monitor_enabled: True # Enable monitoring spectral norm of weight/gradient/updates matrices
+  monitor_interval: 200 # Monitor every 200 steps
   train_verbose_step: 10
-  randomlized: False
-  normalized_training: False
+  randomlized: False # If True, fixed the random seed for reproducibility
   seed: 42
   DDP: True
   gradient_accumulation_steps: 4
   # Gradient Clipping Parameters:
-  global_clip_value: 0.5
+  global_clip_value: 1.0  # Clip the global norm of gradients to this value
+  use_bf16: true  # Enable BFloat16 mixed precision training 
+  enable_nan_detection: true  # Enable basic NaN detection
+  # ------------------------------------------------------------------
   # Learning Rate Scheduler Parameters:
-  warmup_steps: 240
-  warmup_factor: 1e-3
-  min_lr: 1e-6
+  warmup_steps: 240 # Warmup steps for learning rate scheduler
+  warmup_factor: 1e-3 # Initial learning rate factor during warmup
+  min_lr: 1e-6 # Minimum learning rate after decay
+  # ------------------------------------------------------------------
   # validation Parameters:
   val_iters: 200
   val_steps: 100
-
-  # Monitoring Parameters:
-  monitor_enabled: true
-  monitor_interval: 200  # Monitor every 200 steps
+  

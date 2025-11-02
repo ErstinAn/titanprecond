@@ -55,7 +55,7 @@ class CausalSelfAttention(nn.Module):
         self.n_kv_head = config.n_kv_head
         self.n_embd = config.n_embd
         self.head_dim = self.n_embd // self.n_head
-        self.normalize = config.normalize
+        self.normalize_layer = config.normalize_layer
         assert self.n_embd % self.n_head == 0
         assert self.n_kv_head <= self.n_head and self.n_head % self.n_kv_head == 0
         self.c_q = nn.Linear(self.n_embd, self.n_head * self.head_dim, bias=False)
@@ -74,7 +74,7 @@ class CausalSelfAttention(nn.Module):
         # Apply Rotary Embeddings to queries and keys to get relative positional encoding
         cos, sin = cos_sin
         q, k = apply_rotary_emb(q, cos, sin), apply_rotary_emb(k, cos, sin) # QK rotary embedding
-        if self.normalize:
+        if self.normalize_layer:
             q, k = norm(q), norm(k) # QK norm
         q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2) # make head be batch dim, i.e. (B, T, H, D) -> (B, H, T, D)
 
@@ -118,11 +118,12 @@ class MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.c_fc = nn.Linear(config.n_embd, 4 * config.n_embd, bias=False)
+        self.gelu = nn.GELU()
         self.c_proj = nn.Linear(4 * config.n_embd, config.n_embd, bias=False)
 
     def forward(self, x):
         x = self.c_fc(x)
-        x = F.relu(x).square()
+        x = self.gelu(x)
         x = self.c_proj(x)
         return x
 
@@ -132,10 +133,10 @@ class Block(nn.Module):
         super().__init__()
         self.attn = CausalSelfAttention(config, layer_idx)
         self.mlp = MLP(config)
-        self.normalize = config.normalize
+        self.normalize_layer = config.normalize_layer
 
     def forward(self, x, cos_sin, kv_cache):
-        if self.normalize:
+        if self.normalize_layer:
             x = x + self.attn(norm(x), cos_sin, kv_cache)
             x = x + self.mlp(norm(x))
         else:
@@ -179,15 +180,6 @@ class GPT(nn.Module):
                 torch.nn.init.zeros_(block.mlp.c_proj.weight)
                 torch.nn.init.zeros_(block.attn.c_proj.weight)
         elif self.config.init == 'stiefel':
-            self.apply(self._orthogonal_init_weights)
-            assert self.lm_head.weight.data.size(0) > self.lm_head.weight.data.size(1), "lm_head must have shape (vocab_size, n_embd) with vocab_size > n_embd for orthogonal init"
-            assert self.transformer.wte.weight.data.size(0) > self.transformer.wte.weight.data.size(1), "wte must have shape (vocab_size, n_embd) with vocab_size > n_embd for orthogonal init"
-            with torch.no_grad():
-                output_scale = 1 / math.sqrt(self.lm_head.weight.size(1))
-                emb_scale = math.sqrt(self.transformer.wte.weight.size(1))
-                self.lm_head.weight.copy_(output_scale * F.normalize(self.lm_head.weight, p=2, dim=1))
-                self.transformer.wte.weight.copy_(emb_scale * F.normalize(self.transformer.wte.weight, p=2, dim=1))
-        elif self.config.init == 'debug':
             self.apply(self._orthogonal_init_weights)
             assert self.lm_head.weight.data.size(0) > self.lm_head.weight.data.size(1), "lm_head must have shape (vocab_size, n_embd) with vocab_size > n_embd for orthogonal init"
             assert self.transformer.wte.weight.data.size(0) > self.transformer.wte.weight.data.size(1), "wte must have shape (vocab_size, n_embd) with vocab_size > n_embd for orthogonal init"
@@ -295,11 +287,11 @@ class GPT(nn.Module):
 
         # Forward the trunk of the Transformer
         x = self.transformer.wte(idx)
-        if self.config.normalize:
+        if self.config.normalize_layer:
             x = norm(x)
         for block in self.transformer.h:
             x = block(x, cos_sin, kv_cache)
-        if self.config.normalize:
+        if self.config.normalize_layer:
             x = norm(x)
 
         # Forward the lm_head (compute logits)

@@ -90,7 +90,7 @@ def get_lr_scheduler(optimizer, cfg, total_steps):
         warmupscheduler = scheduler.LinearLR(optimizer, start_factor=warmup_start_factor, end_factor=1.0, total_iters=warmup_steps)
     else:
         warmupscheduler = None
-    lr_scheduler = scheduler.CosineAnnealingLR(optimizer, T_max = (total_steps - warmup_steps), eta_min = 0.02 * cfg.optimizer.learning_rate)
+    lr_scheduler = scheduler.CosineAnnealingLR(optimizer, T_max = (total_steps - warmup_steps), eta_min = cfg.train.min_lr)
     if warmupscheduler is not None:
         lr_scheduler = scheduler.SequentialLR(
             optimizer,
@@ -113,7 +113,7 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
     #             other_names.append(name)
     assert len(col_norm_params) >= 1, "No embedding and lm_head parameters found in the model."
     optimizers_list = []
-    if cfg.train.normalized_training:
+    if cfg.optimizer.optimizer_name != 'muon':
         emb_optimizer = SCALE(
             emb_params,
             ['wte'],

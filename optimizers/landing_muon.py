@@ -112,8 +112,9 @@ class landing_muon(torch.optim.Optimizer):
                     p.mul_(1 - group['lr'] * group['weight_decay'])
                 update = update.t() if p.grad.size(0) < p.grad.size(1) else update
                 p.add_(update, alpha=-group['lr'] * scale)
-            
-                # Retraction step: msign or landing
+                if 'attn_c_q' in group['name'] or 'attn_c_k' in group['name']:
+                    return  # Skip the retraction for Query and Key
+                # Retraction step: msign or landing other than Query and Key
                 if self.retraction == 'landing':
                     scale = p.size(-2) / p.size(-1)
                     landing_update = weight @ (weight.t() @ weight - scale * torch.eye(weight.size(1), device=weight.device))
