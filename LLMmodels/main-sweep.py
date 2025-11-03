@@ -1,4 +1,5 @@
 import sys
+import os
 import hydra
 from omegaconf import DictConfig, OmegaConf
 from pathlib import Path
@@ -7,17 +8,21 @@ import torch
 import torch.nn as nn
 from LLMmodels.utils.data_utils import load_train_test_loaders
 from LLMmodels.utils.utils import *
+from LLMmodels.utils.monitor_utils import TrainingMonitor
+from LLMmodels.utils.nan_detector import NaNDetector
 from optimizers.utils import *
 from optimizers.utils.utils import get_optimizer_and_lr_scheduler, setup_rank_logger
-from LLMmodels.utils.monitor_utils import TrainingMonitor
-import pdb
 import wandb
-from torch import distributed as dist
-from torch.nn.parallel import DistributedDataParallel
-from torch.distributed.elastic.multiprocessing.errors import record
-import warnings
-import math
+import time
 import datetime
+from torch.nn.parallel import DistributedDataParallel
+from torch import distributed as dist
+from torch.distributed.elastic.multiprocessing.errors import record
+import math
+import pdb
+import warnings
+
+from torch.profiler import profile, record_function, ProfilerActivity
 
 
 @record
