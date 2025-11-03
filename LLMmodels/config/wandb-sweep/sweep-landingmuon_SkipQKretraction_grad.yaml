@@ -1,3 +1,8 @@
+# This is the wandb sweep config file for Landing Muon optimizer with:
+# -- skip_qk = True skip all the retraction for QK layers
+# -- use_rgrad = False DO NOT use the Riemannian gradient
+# -- retraction = msign use the M-Sign retraction
+# ---------------------------------------------------------------------------------
 # program: /u/kan1/Manifold_Muon/LLMmodels/main-sweep.py
 program: /home/jasonjx/Manifold_Muon/LLMmodels/main-sweep.py
 method: grid
@@ -18,6 +23,7 @@ command:
   - 'train.verbose=False'
   - 'train.monitor_enabled=True'
   - 'train.DDP=True'
+  - 'train.use_bf16=True'
   - 'train.monitor_interval=200'
   - 'model.normalize_layer=True' 
   - 'model.init=stiefel'
@@ -26,8 +32,9 @@ command:
   - 'train.warmup_factor=1.0'
   - 'train.min_lr=1e-6'
  # Test update freq on 0.001 learning rate
-  - 'optimizer.use_rgrad=True'
+  - 'optimizer.use_rgrad=False'
   - 'optimizer.retraction=msign'
+  - 'optimizer.skip_qk=True'
   # - 'optimizer.update_freq=16'
   # - 'optimizer.learning_rate=0.001'
   
@@ -74,7 +81,7 @@ parameters:
   # scheduler_pct_start:
   #   values: [0.1, 0.15, 0.2, 0.3]
 
-name: LandingMuon_retractionskip_qk_lr_rgrad_sweep
+name: LandingMuon_qkNoRetraction_lr_grad_sweep
 project: NanoChat|Token2.5B|Tuned|bf16
 
 

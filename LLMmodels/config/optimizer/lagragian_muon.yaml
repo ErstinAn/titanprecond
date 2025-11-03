@@ -1,0 +1,7 @@
+optimizer_name: "lagragian_muon"
+learning_rate: 0.01
+weight_decay: 0.0
+beta1: 0.9
+retraction: "msign"  # "landing" or "msign"
+landing_lambda: 1.0
+skip_qk: true

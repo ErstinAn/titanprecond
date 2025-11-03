@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=nanochat_muon
+#SBATCH --job-name=lagragian_muon_debug
 #SBATCH --time=00:30:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
