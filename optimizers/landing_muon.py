@@ -113,9 +113,8 @@ class landing_muon(torch.optim.Optimizer):
                     p.mul_(1 - group['lr'] * group['weight_decay'])
                 update = update.t() if p.grad.size(0) < p.grad.size(1) else update
                 p.add_(update, alpha=-group['lr'] * scale)
-                if self.skip_qk and ('c_q' in group['name'] or 'sc_k' in group['name']):
-                    print(f"Skipping retraction for {group['name']}")
-                    return  # Skip the retraction for Query and Key
+                if self.skip_qk and ('c_q' in group['name'] or 'c_k' in group['name']):
+                    continue  # Skip the retraction for Query and Key
                 # Retraction step: msign or landing other than Query and Key
                 if self.retraction == 'landing':
                     scale = p.size(-2) / p.size(-1)
