@@ -16,20 +16,18 @@ command:
   - 'optimizer=landing_muon'
   - 'train.train_steps=2400'
   - 'train.verbose=False'
-  - 'train.logging=True'
-  - 'train.val_iters=200'
-  - 'train.val_steps=100'
+  - 'train.monitor_enabled=True'
   - 'train.DDP=True'
-  - 'train.normalized_training=True'
   - 'train.monitor_interval=200'
-  - 'optimizer.retraction=msign'
-  - 'optimizer.use_rgrad=True'
-  - 'model.normalize=False' 
-  - 'model.init=debug'
+  - 'model.normalize_layer=True' 
+  - 'model.init=stiefel'
 # Choose to use warmup 
   - 'train.warmup_steps=0'
   - 'train.warmup_factor=1.0'
+  - 'train.min_lr=1e-6'
  # Test update freq on 0.001 learning rate
+  - 'optimizer.use_rgrad=True'
+  - 'optimizer.retraction=msign'
   # - 'optimizer.update_freq=16'
   # - 'optimizer.learning_rate=0.001'
   
@@ -44,7 +42,7 @@ parameters:
 #     values: [0.1, 0.5, 1.0, 5.0]
     
   lr:
-    values: [5e-4, 1e-3, 5e-3, 1e-2, 5e-2, 1e-1]
+    values: [5e-3, 1e-2, 5e-2, 1e-1]
   # landing_lambda:
   #   values: [0.0, 5.0, 20.0, 50.0, 100.0]
 
@@ -76,7 +74,7 @@ parameters:
   # scheduler_pct_start:
   #   values: [0.1, 0.15, 0.2, 0.3]
 
-name: LandingMuon_wRgrad_lr_sweep
-project: NanoChat|Token2.5B|Tuned
+name: LandingMuon_retractionskip_qk_lr_rgrad_sweep
+project: NanoChat|Token2.5B|Tuned|bf16
 
 
