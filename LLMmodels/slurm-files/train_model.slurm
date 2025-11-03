@@ -1,6 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=nanochat_muon_fp32
-#SBATCH --time=00:10:00
+#SBATCH --job-name=nanochat_muon
+#SBATCH --time=00:30:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
@@ -60,12 +60,13 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     train.wandb_project=${WANDB_PROJECT} \
     train.train_steps=2400 \
     train.batch_size=32 \
-    train.warmup_steps=240 \
-    train.warmup_factor=1e-3 \
+    train.warmup_steps=0 \
+    train.warmup_factor=1.0 \
+    train.min_lr=1e-8 \
     train.monitor_enabled=True \
     optimizer=${OPTIMIZER} \
     optimizer.learning_rate=0.01 \
-    train.monitor_interval=200 \
+    train.monitor_interval=20 \
     train.use_bf16=True \
     model.normalize_layer=True \
     model.init='stiefel'  # 'normal' or 'stiefel'

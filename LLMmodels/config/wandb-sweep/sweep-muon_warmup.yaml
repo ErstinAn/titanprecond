@@ -15,21 +15,17 @@ command:
   - ${program}
   - 'dataset=openwebtext'
   - 'model=gpt2'
-  - 'optimizer=landing_muon'
+  - 'optimizer=muon'
   - 'train.train_steps=2400'
   - 'train.verbose=False'
-  - 'train.logging=False'
-  - 'train.val_iters=200'
-  - 'train.val_steps=100'
+  - 'train.monitor_enabled=True'
   - 'train.DDP=True'
-  - 'train.normalized_training=True'
   - 'train.monitor_interval=200'
-  - 'optimizer.retraction=msign'
-  - 'model.normalize=False' 
-  - 'model.init=debug'
+  - 'model.normalize_layer=True' 
+  - 'model.init=normal'
 # Choose to use warmup 
-  - 'train.warmup_steps=0'
-  - 'train.warmup_factor=1.0'
+  - 'train.warmup_steps=240'
+  - 'train.warmup_factor=1e-3'
  # Test update freq on 0.001 learning rate
   # - 'optimizer.update_freq=16'
   # - 'optimizer.learning_rate=0.001'
@@ -76,7 +72,7 @@ parameters:
   # scheduler_pct_start:
   #   values: [0.1, 0.15, 0.2, 0.3]
 
-name: muon_withWarmup_lr_sweep
-project: NanoChat|Token2.5B|Tuned
+name: muon_lr_sweep
+project: NanoChat|Token2.5B|Tuned|bf16
 
 

@@ -5,3 +5,4 @@ beta1: 0.9
 retraction: "msign"  # "landing" or "msign"
 landing_lambda: 65.0
 use_rgrad: false
+skip_qk: true

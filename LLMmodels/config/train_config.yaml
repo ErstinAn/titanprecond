@@ -11,7 +11,8 @@ train:
   # Training Parameters: 
   train_steps: 2400
   batch_size: 32
-  test_batch_size: 128
+  test_batch_size: 64
+  eval_tokens: 5242880
   device: "cuda"
   verbose: false # Enable detailed training logs
   monitor_enabled: True # Enable monitoring spectral norm of weight/gradient/updates matrices

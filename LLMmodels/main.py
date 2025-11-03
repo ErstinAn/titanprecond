@@ -89,7 +89,6 @@ def main(cfg: DictConfig):
     # Load the dataset and loss function
     train_loader, val_loader = load_train_test_loaders(cfg)
     train_iter = iter(train_loader)
-    val_iter = iter(val_loader)
     criterion = nn.CrossEntropyLoss(ignore_index=-1)
     
     # Don't need to do special initialization for Optimizer
@@ -129,10 +128,39 @@ def main(cfg: DictConfig):
     if rank == 0:
         print("Training process start!")
 
+    ############### Training Loop ###############
+
     for step in range(cfg.train.train_steps):
         # print(f'The step is {step}')
+        last_step = (step == cfg.train.train_steps - 1)
         model.train()
         loss_acc = 0
+
+            # Do the validation on multiple GPUs
+        if (step % cfg.train.val_iters == 0) or last_step:
+            val_loss = 0.0
+            model.eval()
+            val_iter = iter(val_loader)
+            print('Validating...')
+            val_steps = cfg.train.eval_tokens // (cfg.train.test_batch_size * cfg.model.block_size * world_size)
+            assert val_steps > 0, "eval_tokens too small compared to test_batch_size and block_size."
+            with torch.no_grad():
+                with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
+                    for val_step in range(val_steps):
+                        inputs, targets = next(val_iter)
+                        inputs, targets = inputs.to(device), targets.to(device)
+                        outputs = model(inputs)
+                        loss = criterion(outputs.view(-1, outputs.size(-1)), targets.view(-1))
+                        val_loss += loss / val_steps
+                        del inputs, targets, outputs, loss
+            if cfg.train.DDP:
+                dist.reduce(val_loss, dst=0)
+                if rank == 0:
+                    val_loss = val_loss.item() / world_size
+                    run.log({"Test Loss": val_loss}, step=step)
+            else:
+                run.log({"Test Loss": val_loss}, step=step)
+            model.train()
 
         for micro_step in range(cfg.train.gradient_accumulation_steps):
             inputs, targets = next(train_iter)
@@ -198,29 +226,7 @@ def main(cfg: DictConfig):
             run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]}, step=step)
         if cfg.train.DDP:
             dist.barrier()
-        # Do the validation on single GPU
-        if ((step + 1) % cfg.train.val_iters == 0) and (rank == 0):
-            val_loss = 0
-            if cfg.train.DDP:
-                val_model = model.module
-            else:
-                val_model = model
-            model.eval()
-            print('Validating...')
-            with torch.no_grad():
-                for val_step in range(cfg.train.val_steps):
-                    inputs, targets = next(val_iter)
-                    inputs, targets = inputs.to(device), targets.to(device)
-                    outputs = val_model(inputs)
-                    loss = criterion(outputs.view(-1, outputs.size(-1)), targets.view(-1))
-                    val_loss += loss.item()
-                    if (val_step + 1) % 16 == 0:
-                        print(f'Validating: \r[{cfg.optimizer.optimizer_name}] Step: {val_step}, '
-                              f'val step loss: {loss.item():.3f}, '
-                              f'val avg loss: {val_loss/(val_step + 1):.3f}',
-                              end='\r\n', flush=True)
-                run.log({"Test Loss": val_loss / cfg.train.val_steps}, step=step)
-        
+
         # Wait for the validation to finish
         if cfg.train.DDP:
             dist.barrier()

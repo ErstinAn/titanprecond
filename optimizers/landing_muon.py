@@ -20,8 +20,8 @@ def zeropower_via_PolarExpress(G: torch.Tensor , steps=10) -> torch.Tensor:
     ]  
     # safety factor for numerical stability (but exclude last polynomial) 
     coeffs_list = [(a / 1.01, b / 1.01**3, c / 1.01**5) for (a, b, c) in coeffs_list [:-1]] + [coeffs_list [-1]]
-    X = G.float()
-    # X = G.bfloat16() # for speed 
+    # X = G.float()
+    X = G.bfloat16() # for speed 
     if G.size(-2) > G.size(-1): 
         X = X.mT # this reduces FLOPs 
     X = X / (X.norm(dim=(-2, -1), keepdim=True) * 1.01) 
@@ -31,7 +31,7 @@ def zeropower_via_PolarExpress(G: torch.Tensor , steps=10) -> torch.Tensor:
         B=b*A+c*A@A 
         X = a * X + B @ X # X <- aX + bXˆ3 + cXˆ5 
     if G.size(-2) > G.size(-1): X = X.mT 
-    return X 
+    return X
 
 def mclip(X, min_value, max_value):
     m, n = X.size()
@@ -72,6 +72,7 @@ class landing_muon(torch.optim.Optimizer):
             optim_groups.append(state)  
         self.retraction = cfg.optimizer.retraction
         self.use_rgrad = cfg.optimizer.use_rgrad
+        self.skip_qk = cfg.optimizer.skip_qk
         super().__init__(optim_groups, defaults)
 
     @torch.no_grad()
@@ -112,7 +113,8 @@ class landing_muon(torch.optim.Optimizer):
                     p.mul_(1 - group['lr'] * group['weight_decay'])
                 update = update.t() if p.grad.size(0) < p.grad.size(1) else update
                 p.add_(update, alpha=-group['lr'] * scale)
-                if 'attn_c_q' in group['name'] or 'attn_c_k' in group['name']:
+                if self.skip_qk and ('c_q' in group['name'] or 'sc_k' in group['name']):
+                    print(f"Skipping retraction for {group['name']}")
                     return  # Skip the retraction for Query and Key
                 # Retraction step: msign or landing other than Query and Key
                 if self.retraction == 'landing':
