@@ -108,13 +108,15 @@ def main(cfg: DictConfig):
         config_dict = OmegaConf.to_container(cfg, resolve=True)
         wandb.config.update(config_dict)
     if cfg.train.randomlized == True:
+        # Set different seeds for different processes to ensure diversity
         seed_everything(cfg.train.seed + rank)
-    
-    # if rank == 0:
-    #     print(f'clip value is {cfg.train.global_clip_value} and beta2 is {cfg.optimizer.beta2}')
     # Load the model and DDP model
-    # warnings.filterwarnings("ignore")
+    warnings.filterwarnings("ignore")
     model = get_LLM_network(cfg.model).to(device)
+    model.init_weights()
+    # if rank == 0:
+    #     print_paramwise_parameters(model)
+    #     pdb.set_trace()
     if rank == 0:
         print(f"[Rank {local_rank}] Model created. Parameter count: {sum(p.numel() for p in model.parameters()) / 1e6} M")
     
@@ -122,20 +124,18 @@ def main(cfg: DictConfig):
         model = DistributedDataParallel(model, device_ids=[local_rank])
     
     # Load the dataset and loss function
-    
     train_loader, val_loader = load_train_test_loaders(cfg)
     train_iter = iter(train_loader)
-    val_iter = iter(val_loader)
     criterion = nn.CrossEntropyLoss(ignore_index=-1)
-
-    # Don't need to do special initialization for Optimizer
     
+    # Don't need to do special initialization for Optimizer
     optimizer_class, lr_scheduler_list = get_optimizer_and_lr_scheduler(
         model = model, cfg = cfg, total_steps=cfg.train.train_steps
     )
 
+    # Initialize training monitor
     monitor = None
-    if cfg.train.logging:
+    if cfg.train.monitor_enabled:
         monitor_interval = cfg.train.get('monitor_interval', 200)
         monitor = TrainingMonitor(monitor_interval=monitor_interval, rank=rank)
         if rank == 0:
@@ -143,31 +143,102 @@ def main(cfg: DictConfig):
             print("Registering activation hooks for monitoring...")
             monitor.register_activation_hooks(model)
 
-    # Train and Validate process start:
+    # Initialize NaN detector (especially important when model.normalize=False)
+    enable_nan_detection = cfg.train.get('enable_nan_detection', True)
+    nan_detector = NaNDetector(enabled=enable_nan_detection, verbose=True, rank=rank)
+    if rank == 0 and enable_nan_detection:
+        print(f"NaN detection enabled. Will check for numerical instabilities during training.")
+        print(f"This is especially important when we remove layer normalization.")
+
+
+    if cfg.train.use_bf16 and rank == 0:
+        print(f"\n{'='*80}")
+        print(f"Mixed Precision Training Enabled (BFloat16)")
+        print(f"{'='*80}")
+        print(f"  Autocast dtype: torch.bfloat16")
+        print(f"  Expected memory reduction: ~20-25%")
+        print(f"  Expected speedup: ~1.3-1.5x on A100/H100")
+        print(f"{'='*80}\n")
+    elif rank == 0:
+        print(f"Mixed precision training disabled (using FP32)")
+
+    if rank == 0:
+        print("Training process start!")
+
+    ############### Training Loop ###############
 
     for step in range(cfg.train.train_steps):
         # print(f'The step is {step}')
+        last_step = (step == cfg.train.train_steps - 1)
         model.train()
         loss_acc = 0
+
+            # Do the validation on multiple GPUs
+        if (step % cfg.train.val_iters == 0) or last_step:
+            val_loss = 0.0
+            model.eval()
+            val_iter = iter(val_loader)
+            print('Validating...')
+            val_steps = cfg.train.eval_tokens // (cfg.train.test_batch_size * cfg.model.block_size * world_size)
+            assert val_steps > 0, "eval_tokens too small compared to test_batch_size and block_size."
+            with torch.no_grad():
+                with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
+                    for val_step in range(val_steps):
+                        inputs, targets = next(val_iter)
+                        inputs, targets = inputs.to(device), targets.to(device)
+                        outputs = model(inputs)
+                        loss = criterion(outputs.view(-1, outputs.size(-1)), targets.view(-1))
+                        val_loss += loss / val_steps
+                        del inputs, targets, outputs, loss
+            if cfg.train.DDP:
+                dist.reduce(val_loss, dst=0)
+                if rank == 0:
+                    val_loss = val_loss.item() / world_size
+                    run.log({"Test Loss": val_loss}, step=step)
+            else:
+                run.log({"Test Loss": val_loss}, step=step)
+            model.train()
+
         for micro_step in range(cfg.train.gradient_accumulation_steps):
             inputs, targets = next(train_iter)
             inputs, targets = inputs.to(device), targets.to(device)
-            
+
             if cfg.train.DDP:
                 model.require_backward_grad_sync = (micro_step == cfg.train.gradient_accumulation_steps - 1)
-            outputs = model(inputs)
-            loss = criterion(outputs.view(-1,outputs.size(-1)), targets.view(-1))
-            loss /= cfg.train.gradient_accumulation_steps
+
+            # Forward pass with mixed precision
+            with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
+                outputs = model(inputs)
+                loss = criterion(outputs.view(-1,outputs.size(-1)), targets.view(-1))
+
+            # Scale loss for gradient accumulation
+            loss = loss / cfg.train.gradient_accumulation_steps
+
+            # Basic NaN check (only if enabled)
+            if nan_detector.enabled and (torch.isnan(loss).any() or torch.isinf(loss).any()):
+                if rank == 0:
+                    print(f"NaN/Inf detected at step {step}, micro_step {micro_step}")
+                sys.exit(1)
+
             loss_acc += loss.detach()
+
+            # Backward pass
             loss.backward()
+
         del inputs, targets, outputs, loss
+
+        # Gradient clipping
         if cfg.train.global_clip_value != 0.0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
-        optimizer_class.step()
 
-        # Perform monitoring if needed (BEFORE zero_grad to capture gradients)
+
+        # Perform monitoring if needed (BEFORE zero_grad and optimizer.step() to capture gradients)
         if monitor is not None:
             monitor.full_monitoring_step(model, optimizer_class, step)
+
+        # Optimizer step
+        optimizer_class.step()
+
 
         optimizer_class.zero_grad(set_to_none=True)
         for lr_scheduler in lr_scheduler_list:
@@ -191,33 +262,11 @@ def main(cfg: DictConfig):
                 lr_list.append(optimizer.param_groups[0]['lr'])
             run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]}, step=step)
         if cfg.train.DDP:
-            dist.barrier(device_ids=[local_rank])
-        # Do the validation on single GPU
-        if ((step + 1) % cfg.train.val_iters == 0) and (rank == 0):
-            val_loss = 0
-            if cfg.train.DDP:
-                val_model = model.module
-            else:
-                val_model = model
-            model.eval()
-            print('Validating...')
-            with torch.no_grad():
-                for val_step in range(cfg.train.val_steps):
-                    inputs, targets = next(val_iter)
-                    inputs, targets = inputs.to(device), targets.to(device)
-                    outputs = val_model(inputs)
-                    loss = criterion(outputs.view(-1, outputs.size(-1)), targets.view(-1))
-                    val_loss += loss.item()
-                    if (val_step + 1) % 16 == 0:
-                        print(f'Validating: \r[{cfg.optimizer.optimizer_name}] Step: {val_step}, '
-                              f'val step loss: {loss.item():.3f}, '
-                              f'val avg loss: {val_loss/(val_step + 1):.3f}',
-                              end='\r\n', flush=True)
-                run.log({"Test Loss": val_loss / cfg.train.val_steps}, step=step)
-        
+            dist.barrier()
+
         # Wait for the validation to finish
         if cfg.train.DDP:
-            dist.barrier(device_ids=[local_rank])
+            dist.barrier()
 
     # Cleanup monitoring hooks
     if monitor is not None and rank == 0:
@@ -226,7 +275,7 @@ def main(cfg: DictConfig):
 
     # Wait for all processes to finish monitoring cleanup
     if cfg.train.DDP:
-        dist.barrier(device_ids=[local_rank])
+        dist.barrier()
 
 
 if __name__ == "__main__":
