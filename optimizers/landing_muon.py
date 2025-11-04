@@ -103,6 +103,7 @@ class landing_muon(torch.optim.Optimizer):
                 # Muon update
                 if self.use_rgrad:
                     update = (torch.eye(weight.size(0), device=p.data.device) - weight @ weight.t()) @ buf + 0.5 * weight @ (weight.t() @ buf - buf.t() @ weight)
+                    update = zeropower_via_PolarExpress(update, steps = 10)
                 else:
                     update = zeropower_via_PolarExpress(buf, steps = 10)
                 state['update'].copy_(update)
