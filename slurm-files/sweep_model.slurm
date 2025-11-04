@@ -56,6 +56,7 @@ echo "Starting WandB sweep..."
 
 # Export SWEEP_TIMES so it's available in the heredoc
 export SWEEP_TIMES
+export SWEEP_CONFIG
 
 python << EOF
 import os
@@ -63,7 +64,7 @@ import wandb
 from omegaconf import OmegaConf
 
 # Get sweep config and sweep times from environment
-sweep_config_path = os.environ.get('SWEEP_CONFIG', '/u/kan1/Manifold_Muon/config/wandb-sweep/sweep-muon_warmup.yaml')
+sweep_config_path = os.environ.get('SWEEP_CONFIG', '/u/kan1/Manifold_Muon/config/wandb-sweep/111.yaml')
 sweep_times = int(os.environ.get('SWEEP_TIMES', '3'))
 
 print(f'Loading sweep configuration from: {sweep_config_path}')
