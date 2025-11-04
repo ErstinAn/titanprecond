@@ -1,0 +1,5 @@
+dataset_name: 'openwebtext'
+# dataset_path: "/projects/bfgo/data"
+dataset_path: "/home/jasonjx/nanoGPT/data"
+block_size: ${model.block_size}
+vocab_size: 50304

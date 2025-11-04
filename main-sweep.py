@@ -3,13 +3,13 @@ import os
 import hydra
 from omegaconf import DictConfig, OmegaConf
 from pathlib import Path
-sys.path.append(str(Path(__file__).resolve().parent.parent))
+
 import torch
 import torch.nn as nn
-from LLMmodels.utils.data_utils import load_train_test_loaders
-from LLMmodels.utils.utils import *
-from LLMmodels.utils.monitor_utils import TrainingMonitor
-from LLMmodels.utils.nan_detector import NaNDetector
+from src.utils.data_utils import load_train_test_loaders
+from src.utils.utils import *
+from src.utils.monitor_utils import TrainingMonitor
+from src.utils.nan_detector import NaNDetector
 from optimizers.utils import *
 from optimizers.utils.utils import get_optimizer_and_lr_scheduler, setup_rank_logger
 import wandb
@@ -49,15 +49,19 @@ def main(cfg: DictConfig):
         device = torch.device(cfg.train.device)
 
     if rank == 0:
-        hydra_cfg = hydra.core.hydra_config.HydraConfig.get()
         timestamp = datetime.datetime.now().strftime("%m%d_%H%M")
+
+        # Set WandB directory to logs/wandb (relative path for portability)
+        wandb_dir = Path(__file__).parent / "logs" / "wandb"
+        wandb_dir.mkdir(parents=True, exist_ok=True)
+
         run = wandb.init(
             entity = 'ParameterEfficient_Landing',
             project=f'Hyperparam_Tuning_{cfg.model.model_name}_{cfg.dataset.dataset_name}',
             name=f'{cfg.optimizer.optimizer_name}_Time:{timestamp}',
             reinit=True,
             resume="never",  # 显式禁止恢复
-            dir = hydra_cfg.runtime.output_dir,
+            dir = str(wandb_dir),
         )
         wandb_config = dict(wandb.config)
     else:

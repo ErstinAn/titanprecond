@@ -2,14 +2,14 @@ import torch
 import numpy as np
 import random
 import os
-from LLMmodels.model.gpt_model import *
+from src.model.gpt_model import *
 
 def get_LLM_network(cfg):
     if 'gpt' in cfg.model_name.lower():
         net = GPT(cfg)
     elif 'llama' in cfg.model_name.lower():
         # Lazy import to avoid torchvision dependency issues when not using Llama
-        from LLMmodels.model.llama_model import LlamaModel
+        from src.model.llama_model import LlamaModel
         net = LlamaModel(cfg)
     else:
         print(f"Unexpected model_name: {cfg.model_name}")

@@ -6,7 +6,7 @@
 #SBATCH --cpus-per-task=6
 #SBATCH --exclusive
 #SBATCH --mem=200G
-#SBATCH --output=/u/kan1/Manifold_Muon/LLMmodels/logs/%x_%j.out
+#SBATCH --output='/u/kan1/Manifold_Muon/logs/slurm_outputs/%x_%j.out'
 #SBATCH --partition=ghx4-interactive
 #SBATCH --account=bfgo-dtai-gh
 #SBATCH --gpus-per-node=4
@@ -22,6 +22,7 @@ MODEL=${MODEL:-gpt2}
 DATASET=${DATASET:-openwebtext}
 OPTIMIZER=${OPTIMIZER:-asgo}
 WANDB_PROJECT=${WANDB_PROJECT:-debug}
+DATASET_PATH=${DATASET_PATH:-/u/kan1/datasets/openwebtext}
 
 # Load system modules
 # Note: python/miniforge3_pytorch/2.7.0 is compiled for CUDA 12.6, so we use that version
@@ -47,7 +48,7 @@ echo "  GPUs: 4 (DDP training)"
 echo "=========================================="
 
 # Change to training directory
-cd /u/kan1/Manifold_Muon/LLMmodels
+cd ../
 
 # Start training with distributed setup
 echo "Starting training..."
@@ -58,6 +59,7 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     dataset=${DATASET} \
     model=${MODEL} \
     train.wandb_project=${WANDB_PROJECT} \
+    dataset.dataset_path=${DATASET_PATH} \
     train.train_steps=2400 \
     train.batch_size=32 \
     train.warmup_steps=0 \
@@ -66,10 +68,11 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     train.monitor_enabled=True \
     optimizer=${OPTIMIZER} \
     optimizer.learning_rate=0.01 \
+    optimizer.skip_qk=True \
     train.monitor_interval=20 \
     train.use_bf16=True \
     model.normalize_layer=True \
-    model.init='stiefel'  # 'normal' or 'stiefel'
+    model.init='stiefel'
 
 echo ""
 echo "Training completed: $(date)"

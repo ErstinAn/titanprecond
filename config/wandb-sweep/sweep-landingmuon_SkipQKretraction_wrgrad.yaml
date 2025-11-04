@@ -1,9 +1,10 @@
-# This is the wandb sweep config file for Lagragian Muon optimizer with:
-# -- lambda sweep for landing_lambda parameter
-# -- lr sweep for learning rate parameter
+# This is the wandb sweep config file for Landing Muon optimizer with:
+# -- skip_qk = True skip all the retraction for QK layers
+# -- use_rgrad = True Use the Riemannian gradient
+# -- retraction = msign use the M-Sign retraction
 # ---------------------------------------------------------------------------------
 # program: /u/kan1/Manifold_Muon/LLMmodels/main-sweep.py
-program: /home/jasonjx/Manifold_Muon/LLMmodels/main-sweep.py
+program: ./main-sweep.py
 method: grid
 command:
 # —————————————————— This is the compulsory params for training ——————————————————
@@ -17,12 +18,13 @@ command:
   - ${program}
   - 'dataset=openwebtext'
   - 'model=gpt2'
-  - 'optimizer=lagragian_muon'
+  - 'optimizer=landing_muon'
   - 'train.train_steps=2400'
+  - 'dataset.dataset_path="/home/jasonjx/nanoGPT/data"'  # e.g., "/projects/bfgo/data" or "/home/jasonjx/nanoGPT/data"
   - 'train.verbose=False'
   - 'train.monitor_enabled=True'
-  - 'train.use_bf16=True'
   - 'train.DDP=True'
+  - 'train.use_bf16=True'
   - 'train.monitor_interval=200'
   - 'model.normalize_layer=True' 
   - 'model.init=stiefel'
@@ -31,6 +33,9 @@ command:
   - 'train.warmup_factor=1.0'
   - 'train.min_lr=1e-6'
  # Test update freq on 0.001 learning rate
+  - 'optimizer.use_rgrad=True'
+  - 'optimizer.retraction=msign'
+  - 'optimizer.skip_qk=True'
   # - 'optimizer.update_freq=16'
   # - 'optimizer.learning_rate=0.001'
   
@@ -45,10 +50,9 @@ parameters:
 #     values: [0.1, 0.5, 1.0, 5.0]
     
   lr:
-    values: [0.05, 0.01, 0.1]
-
-  landing_lambda:
-    values: [0.0, 1.0, 5.0, 10.0]
+    values: [5e-3, 1e-2, 5e-2, 1e-1]
+  # landing_lambda:
+  #   values: [0.0, 5.0, 20.0, 50.0, 100.0]
 
     
   # damping:
@@ -57,7 +61,7 @@ parameters:
 #   beta2:
 #     values: [0.8, 0.9, 0.95, 0.99]
 
-name: LagragianMuon_lam_lr_sweep
+name: LandingMuon_qkNoRetraction_lr_rgrad_sweep
 project: NanoChat|Token2.5B|Tuned|bf16
 
 

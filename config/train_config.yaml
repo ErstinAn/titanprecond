@@ -4,6 +4,14 @@ defaults:
   - optimizer: ???
   - _self_
 
+# Hydra output directory configuration
+hydra:
+  run:
+    dir: ./logs/outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  sweep:
+    dir: ./logs/outputs/${now:%Y-%m-%d}
+    subdir: ${now:%H-%M-%S}
+
 train:
   # Wandb Parameters:
   wandb_project: ???

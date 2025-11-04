@@ -37,9 +37,10 @@ env/
 .ipynb_checkpoints/
 *.ipynb
 
-# Logs
+# Logs and outputs (all training outputs go here)
 *.log
 logs/
+log files/
 *.out
 
 # Data
@@ -51,12 +52,16 @@ datasets/
 checkpoint/
 checkpoints/
 
-# Wandb
+# Wandb (both standalone and in logs directory)
 wandb/
+logs/wandb/
+log files/wandb/
 *.wandb
 
-# Hydra
+# Hydra (both standalone and in logs directory)
 outputs/
+logs/outputs/
+log files/outputs/
 multirun/
 
 # System
