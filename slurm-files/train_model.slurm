@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=lagragian_muon_debug
+#SBATCH --job-name=qksplit_muon_debug
 #SBATCH --time=00:30:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
@@ -22,7 +22,7 @@ MODEL=${MODEL:-gpt2}
 DATASET=${DATASET:-openwebtext}
 OPTIMIZER=${OPTIMIZER:-asgo}
 WANDB_PROJECT=${WANDB_PROJECT:-debug}
-DATASET_PATH=${DATASET_PATH:-/u/kan1/datasets/openwebtext}
+DATASET_PATH=${DATASET_PATH:-/projects/bfgo/data}
 
 # Load system modules
 # Note: python/miniforge3_pytorch/2.7.0 is compiled for CUDA 12.6, so we use that version
@@ -68,11 +68,11 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     train.monitor_enabled=True \
     optimizer=${OPTIMIZER} \
     optimizer.learning_rate=0.01 \
-    optimizer.skip_qk=True \
+    optimizer.qk_split=True \
     train.monitor_interval=20 \
     train.use_bf16=True \
     model.normalize_layer=True \
-    model.init='stiefel'
+    model.init='normal'
 
 echo ""
 echo "Training completed: $(date)"

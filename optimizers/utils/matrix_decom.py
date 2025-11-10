@@ -167,8 +167,8 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int) -> torch.Tensor:
     assert G.ndim >= 2 # batched Muon implementation by @scottjmaddox, and put into practice in the record by @YouJiacheng
     a, b, c = (3.4445, -4.7750,  2.0315)
     # (2,-1.5,0.5)
-    # X = G.bfloat16()
-    X = G
+    X = G.bfloat16()
+    # X = G
     if G.size(-2) > G.size(-1):
         X = X.mT
 

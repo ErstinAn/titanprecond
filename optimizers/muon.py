@@ -30,8 +30,6 @@ class muon(torch.optim.Optimizer):
     def __init__(self, params, names, cfg):
         defaults = dict(lr=cfg.optimizer.learning_rate, weight_decay=cfg.optimizer.weight_decay, 
         momentum=cfg.optimizer.beta1, beta2=cfg.optimizer.beta2, damping=cfg.optimizer.damping)
-
-
         optim_groups = []
         for name, param in zip(names, params):
             state = {
@@ -40,11 +38,8 @@ class muon(torch.optim.Optimizer):
             }
             optim_groups.append(state)
         super().__init__(optim_groups, defaults)
-        self.wqk_names = {"to_q", "to_k"} if cfg.optimizer.qk_layer else {}
-        try:
-            self.n_heads = cfg.model.heads
-        except:
-            self.n_heads = cfg.model.n_head
+        self.wqk_names = {"c_q", "c_k"} if cfg.optimizer.qk_split else {}
+        self.n_head = cfg.model.n_head
 
     @torch.no_grad()
     def step(self, closure = None):
@@ -54,7 +49,7 @@ class muon(torch.optim.Optimizer):
                 if p.grad is None:
                     continue
                 if any(qkname in name for qkname in self.wqk_names) and p.ndim >= 2:
-                    grad = rearrange(p.grad, 'n (h d) -> h n d', h = self.n_heads)
+                    grad = rearrange(p.grad, 'n (h d) -> h n d', h = self.n_head)
                 else:         
                     grad = p.grad
                 
@@ -78,36 +73,28 @@ class muon(torch.optim.Optimizer):
                 #     update = buf.clone()
                 
                 # Apply orthogonalization only for parameters with ndim >= 2
-                if p.ndim == 1:
-                    # For 1D parameters, use the momentum update directly
-                    # No orthogonalization, no special scaling
-                    state['v'].lerp_(grad * grad, 1 - group['beta2'])
-                    state['step'] += 1
-                    scale = math.sqrt(1 - group['beta2'] ** state['step']) / (1 - group['momentum'] ** state['step'])
-                    update = state['momentum_buffer'] / state['v'].add(group['damping']).sqrt()
-                elif p.ndim >= 2:
-                    # Reshape 4D convolutional filters
-                    if buf.ndim == 4:
-                        buf = buf.view(len(buf), -1)
-                        
-                    # Apply Newton-Schulz orthogonalization
-                    # u, _, vh = torch.linalg.svd(buf, full_matrices = False)
-                    # update = u @ vh
-                    update = zeropower_via_newtonschulz5(buf, steps = 5)
+                assert p.ndim >= 2, "This optimizer now only works for parameters with ndim >= 2"
+                if buf.ndim == 4:
+                    buf = buf.view(len(buf), -1)
+                    
+                # Apply Newton-Schulz orthogonalization
+                # u, _, vh = torch.linalg.svd(buf, full_matrices = False)
+                # update = u @ vh
+                update = zeropower_via_newtonschulz5(buf, steps = 5)
 
-                    state['update'].copy_(update)
-                    # Reshape back if needed
-                    if p.ndim == 4:
-                        update = update.view(p.shape)
-                    elif any(qkname in group['name'] for qkname in self.wqk_names):
-                        update = rearrange(update, 'h n d -> n (h d)', h = self.n_heads)
-                    state['step'] += 1
-                    update = update / (1 - group['momentum'] ** state['step'])
-                    update = (0.2 * math.sqrt(max(p.size(-2), p.size(-1))) * update)
-                    # Apply the scaled update
-                    # scale = (max(1, p.size(-2) / p.size(-1)) ** 0.5) / (1 - group['momentum'] ** state['step'])
-                else:
-                    raise ValueError('Missing Training Param')
+                state['update'].copy_(update)
+                # Reshape back if needed
+                if p.ndim == 4:
+                    update = update.view(p.shape)
+                elif any(qkname in group['name'] for qkname in self.wqk_names):
+                    if state['step'] == 0:
+                        print('reshaping 3D qk update back to 2D')
+                    update = rearrange(update, 'h n d -> n (h d)', h = self.n_head)
+                state['step'] += 1
+                update = update / (1 - group['momentum'] ** state['step'])
+                update = (0.2 * math.sqrt(max(p.size(-2), p.size(-1))) * update)
+                # Apply the scaled update
+                # scale = (max(1, p.size(-2) / p.size(-1)) ** 0.5) / (1 - group['momentum'] ** state['step'])
                     
                 
                 # Apply weight decay

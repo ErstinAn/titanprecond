@@ -129,7 +129,7 @@ class TrainingMonitor:
         """
         precond_metrics = {}
         update_metrics = {}
-        diag_weight_metrics = {}
+        diag_precond = {}
 
         if hasattr(optimizer, 'optimizers'):
             # MultiOptimizer case
@@ -146,22 +146,24 @@ class TrainingMonitor:
                                     if update_tensor is not None and update_tensor.ndim == 2 and update_tensor.numel() > 0:
                                         update_svd = self.compute_svd_metrics(update_tensor, f"update_{clean_name}")
                                         update_metrics.update(update_svd)
-        else:
-            # Single optimizer case
-            if hasattr(optimizer, 'param_groups') and hasattr(optimizer, 'state'):
-                for group in optimizer.param_groups:
-                    param_name = group.get('name', 'unknown_param')
-                    clean_name = param_name.replace('.', '_').replace('/', '_')
-                    for param in group['params']:
-                        if param in optimizer.state:
-                            state = optimizer.state[param]
-                            if 'precond' in state:
-                                precond_tensor = state['precond']
-                                if precond_tensor.ndim == 2:
-                                    precond_svd = self.compute_svd_metrics(precond_tensor, f"precond_{clean_name}")
-                                    precond_metrics.update(precond_svd)
+                                if 'precond' in state:
+                                    precond_tensor = state['precond']
+                                    if precond_tensor.ndim == 2:
+                                        precond_svd = self.compute_svd_metrics(precond_tensor, f"precond_{clean_name}")
+                                        precond_metrics.update(precond_svd)
+                                if 'diag_precond' in state:
+                                    diag_tensor = state['diag_precond']
+                                    if diag_tensor.ndim == 1:
+                                        diag_name = f"diag_precond_{clean_name}"
+                                        diag_precond[diag_name] = {
+                                            f"{diag_name}_full": diag_tensor.cpu().numpy(),
+                                            f"{diag_name}_mean": diag_tensor.mean().item(),
+                                            f"{diag_name}_std": diag_tensor.std().item(),
+                                            f"{diag_name}_min": diag_tensor.min().item(),
+                                            f"{diag_name}_max": diag_tensor.max().item(),
+                                        }
 
-        return {"preconditioners": precond_metrics, "updates": update_metrics, "diag_weights": diag_weight_metrics}
+        return {"preconditioners": precond_metrics, "updates": update_metrics, "diag_preconds": diag_precond}
 
     def register_activation_hooks(self, model: nn.Module):
         """Register forward hooks for activation monitoring."""
