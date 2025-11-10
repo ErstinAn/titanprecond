@@ -1,0 +1,74 @@
+defaults:
+  - dataset: openwebtext
+  - model: gpt2_large
+  - optimizer: adamw_msign
+  - _self_
+
+# Hydra output directory configuration
+hydra:
+  run:
+    dir: ./logs/outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  sweep:
+    dir: ./logs/outputs/${now:%Y-%m-%d}
+    subdir: ${now:%H-%M-%S}
+
+train:
+  # Wandb Parameters:
+  wandb_project: ???
+  # ------------------------------------------------------------------
+  # Training Parameters: 
+  train_steps: 2400
+  batch_size: 32
+  test_batch_size: 64
+  eval_tokens: 5242880
+  device: "cuda"
+  verbose: false # Enable detailed training logs
+  monitor_enabled: True # Enable monitoring spectral norm of weight/gradient/updates matrices
+  monitor_interval: 200 # Monitor every 200 steps
+  train_verbose_step: 10
+  randomlized: False # If True, fixed the random seed for reproducibility
+  seed: 42
+  DDP: True
+  gradient_accumulation_steps: 4
+  # Gradient Clipping Parameters:
+  global_clip_value: 1.0  # Clip the global norm of gradients to this value
+  use_bf16: true  # Enable BFloat16 mixed precision training 
+  enable_nan_detection: true  # Enable basic NaN detection
+  # ------------------------------------------------------------------
+  # Learning Rate Scheduler Parameters:
+  warmup_steps: 240 # Warmup steps for learning rate scheduler
+  warmup_factor: 1e-3 # Initial learning rate factor during warmup
+  min_lr: 1e-6 # Minimum learning rate after decay
+  # ------------------------------------------------------------------
+  # validation Parameters:
+  val_iters: 200
+  val_steps: 100
+
+model:
+  model_name: gpt2_large
+  vocab_size: 50257
+  block_size: 1024
+  n_layer: 24
+  n_head: 16
+  n_kv_head: 16
+  n_embd: 1024
+  dropout: 0.1
+  bias: True
+  init: "stiefel"
+  normalize_layer: True
+
+optimizer:
+  optimizer_name: adamw_msign
+  learning_rate: 3e-4
+  beta1: 0.9
+  beta2: 0.999
+  weight_decay: 0.1
+  damping: 1e-8
+  skip_qk: false
+  qk_layer: true
+
+dataset:
+  dataset_name: openwebtext
+  dataset_path: "./data/openwebtext"
+  block_size: 1024
+  vocab_size: 50257

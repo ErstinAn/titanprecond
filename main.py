@@ -96,8 +96,12 @@ def main(cfg: DictConfig):
     criterion = nn.CrossEntropyLoss(ignore_index=-1)
     
     # Don't need to do special initialization for Optimizer
+    real_model = model.module if hasattr(model, "module") else model
+
     optimizer_class, lr_scheduler_list = get_optimizer_and_lr_scheduler(
-        model = model, cfg = cfg, total_steps=cfg.train.train_steps
+        model = real_model,
+        cfg = cfg,
+        total_steps = cfg.train.train_steps
     )
 
     # Initialize training monitor

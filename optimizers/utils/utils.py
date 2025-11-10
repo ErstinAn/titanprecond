@@ -100,7 +100,10 @@ def get_lr_scheduler(optimizer, cfg, total_steps):
     return lr_scheduler
 
 def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
-    matrix_params, matrix_names, emb_params, lm_head_params = model.module.get_parameter_groups()
+    real_model = model.module if hasattr(model, "module") else model
+    matrix_params, matrix_names, emb_params, lm_head_params = real_model.get_parameter_groups()
+
+    # matrix_params, matrix_names, emb_params, lm_head_params = model.module.get_parameter_groups()
     col_norm_params = emb_params + lm_head_params
     # This is only for debugging
     # matrix_params = matrix_params + lm_head_params
@@ -118,20 +121,20 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
             emb_params,
             ['wte'],
             cfg,
-            is_embed = True,
+            is_embed=True,
         )
         optimizers_list.append(emb_optimizer)
         output_optimizer = SCALE(
             lm_head_params,
             ['lm_head'],
             cfg,
-            is_output = True,
+            is_output=True,
         )
         optimizers_list.append(output_optimizer)
     else:
         col_optimizer = torch.optim.AdamW(
             col_norm_params,
-            lr = cfg.optimizer.learning_rate,
+            lr=cfg.optimizer.learning_rate,
             betas=(0.9, 0.99),
             weight_decay=0.1,
             eps=1e-8,
@@ -139,23 +142,35 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
         optimizers_list.append(col_optimizer)
 
     if matrix_params:
-        if cfg.optimizer.optimizer_name == 'adamw':
-            optimizer = torch.optim.AdamW(
-                matrix_params,
-                lr = cfg.optimizer.learning_rate,
-                betas=(cfg.optimizer.beta1, cfg.optimizer.beta2),
-                weight_decay=cfg.optimizer.weight_decay,
-                eps=cfg.optimizer.damping,
-            )
-        else:
-            module = import_module(f'optimizers.{cfg.optimizer.optimizer_name}')
-            optimizer_class = getattr(module, cfg.optimizer.optimizer_name)
-            optimizer = optimizer_class(matrix_params, matrix_names, cfg)
-        optimizers_list.append(optimizer)
+        qk_params, qk_names = [], []
+        other_params, other_names = [], []
+
+        # Split Q/K and other layers
+        for pname, p in zip(matrix_names, matrix_params):
+            lname = pname.lower()
+            if ".attn.c_q." in lname or ".attn.c_k." in lname:
+                qk_params.append(p)
+                qk_names.append(pname)
+            else:
+                other_params.append(p)
+                other_names.append(pname)
+
+        # Muon for Q/K
+        if len(qk_params) > 0:
+            from optimizers.muon import muon
+            qk_optimizer = muon(qk_params, qk_names, cfg)
+            optimizers_list.append(qk_optimizer)
+
+        # AdamW-MSign for other
+        if len(other_params) > 0:
+            from optimizers.adamw_msign import adamw_msign
+            other_optimizer = adamw_msign(other_params, other_names, cfg)
+            optimizers_list.append(other_optimizer)
+
     optimizer = MultiOptimizer(optimizers_list)
     lr_scheduler_list = []
     for opt in optimizer.optimizers:
-        lr_scheduler = get_lr_scheduler(opt, cfg, total_steps = total_steps)
+        lr_scheduler = get_lr_scheduler(opt, cfg, total_steps=total_steps)
         lr_scheduler_list.append(lr_scheduler)
     print('There are {} optimizers'.format(len(optimizers_list)))
     return optimizer, lr_scheduler_list

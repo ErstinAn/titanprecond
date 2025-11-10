@@ -209,18 +209,32 @@ class GPT(nn.Module):
     
     def _orthogonal_init_weights(self, module):
         if isinstance(module, nn.Linear) and 'lm_head' not in module._get_name().lower():
-        # if isinstance(module, nn.Linear):
+            # if isinstance(module, nn.Linear):
             with torch.no_grad():
                 weight = module.weight.data
                 scale = math.sqrt(weight.size(-2) / weight.size(-1))
-                if module.weight.size(0) >= module.weight.size(1):
-                    # tall matrix (m >= n)
-                    q, _ = torch.linalg.qr(weight.to(torch.float32), mode='reduced')
-                    module.weight.copy_(scale * q.to(module.weight.dtype))
-                else:
-                    # wide matrix (m < n)
-                    q, _ = torch.linalg.qr(weight.t().to(torch.float32), mode='reduced')
-                    module.weight.copy_(scale * q.t().to(module.weight.dtype))
+                try:
+                    # Try QR decomposition on the current device
+                    if weight.device.type == "mps":
+                        print("[Info] Detected MPS device. Attempting QR initialization with fallback.")
+                    if module.weight.size(0) >= module.weight.size(1):
+                        # tall matrix (m >= n)
+                        q, _ = torch.linalg.qr(weight.to(torch.float32), mode='reduced')
+                    else:
+                        # wide matrix (m < n)
+                        q, _ = torch.linalg.qr(weight.t().to(torch.float32), mode='reduced')
+                        q = q.t()
+                except NotImplementedError:
+                    # Fallback to CPU if QR is not implemented on this device (e.g., MPS)
+                    print("[Warning] torch.linalg.qr not supported on this device. Falling back to CPU.")
+                    if module.weight.size(0) >= module.weight.size(1):
+                        q, _ = torch.linalg.qr(weight.cpu().to(torch.float32), mode='reduced')
+                    else:
+                        q, _ = torch.linalg.qr(weight.t().cpu().to(torch.float32), mode='reduced')
+                        q = q.t()
+                    q = q.to(weight.device)
+                # Copy the orthogonalized weights back to the module
+                module.weight.copy_(scale * q.to(module.weight.dtype))
             if module.bias is not None:
                 torch.nn.init.zeros_(module.bias)
         # elif isinstance(module, nn.Embedding) or 'lm_head' in module._get_name().lower():
@@ -228,6 +242,7 @@ class GPT(nn.Module):
         #     self.wte.weight.copy_(F.normalize(self.wte.weight, p=2, dim=1))
         # else:
         #     raise NotImplementedError(f"Initialization not implemented for {module.__class__.__name__}")
+
 
 
     # TODO: bump base theta more, e.g. 100K is more common more recently

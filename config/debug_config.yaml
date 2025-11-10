@@ -1,0 +1,72 @@
+# Debug Configuration for macOS local testing
+defaults:
+  - dataset: openwebtext         
+  - model: gpt2
+  - optimizer: landing_muon      
+  - _self_
+
+hydra:
+  run:
+    dir: ./logs/debug/${now:%Y-%m-%d}/${now:%H-%M-%S}
+  sweep:
+    dir: ./logs/debug/${now:%Y-%m-%d}
+    subdir: ${now:%H-%M-%S}
+
+# Training Configuration
+train:
+  wandb_project: debug_local         
+  train_steps: 5                      
+  batch_size: 2
+  test_batch_size: 2
+  eval_tokens: 8192                   
+  device: "mps"                       
+  verbose: true
+  monitor_enabled: false              
+  randomlized: false
+  seed: 42
+  DDP: false                          
+  gradient_accumulation_steps: 1
+  global_clip_value: 1.0
+  use_bf16: false                     
+  enable_nan_detection: true
+
+  # Learning rate scheduler parameters
+  warmup_steps: 0
+  warmup_factor: 1.0
+  min_lr: 1e-6
+
+  # Validation frequency
+  val_iters: 1
+  val_steps: 1
+
+  train_verbose_step: 1 
+
+model:
+  model_name: gpt2
+  vocab_size: 50257
+  block_size: 128             # shorter sequence length for faster debug
+  n_layer: 2
+  n_head: 4
+  n_kv_head: 4  
+  n_embd: 128
+  dropout: 0.1
+  bias: True
+  init: "stiefel"
+  normalize_layer: True
+
+optimizer:
+  optimizer_name: adamw_msign   
+  learning_rate: 1e-3
+  beta1: 0.9
+  beta2: 0.999
+  weight_decay: 0.01
+  damping: 1e-8
+  skip_qk: false                 # whether to skip manifold constraint on Q/K
+  qk_layer: true    
+
+# Dataset Placeholder
+dataset:
+  dataset_name: openwebtext
+  dataset_path: "./data/dummy"
+  block_size: 128
+  vocab_size: 50257
