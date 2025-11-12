@@ -1,0 +1,8 @@
+optimizer_name: adamw_msign   
+learning_rate: 1e-3
+weight_decay: 0.1
+beta1: 0.9
+beta2: 0.99
+damping: 1e-8
+skip_qk: false                 # whether to skip manifold constraint on Q/K
+qk_layer: true
