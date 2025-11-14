@@ -1,5 +1,4 @@
-# This is the wandb sweep config file for Lagragian Muon optimizer with:
-# -- lambda sweep for landing_lambda parameter
+# This is the wandb sweep config file for adamWmsign  optimizer with:
 # -- lr sweep for learning rate parameter
 # ---------------------------------------------------------------------------------
 # program: /u/kan1/Manifold_Muon/LLMmodels/main-sweep.py
@@ -7,29 +6,24 @@ program: ./main-sweep.py
 method: grid
 command:
 # —————————————————— This is the compulsory params for training ——————————————————
-  # - 'env'
-  # - 'OMP_NUM_THREADS=6'
+  - 'env'
+  - 'OMP_NUM_THREADS=6'
   - python
-  # - -m
-  # - torch.distributed.run
-  # - --standalone  
-  # - --nproc_per_node=8
+  - -m
+  - torch.distributed.run
+  - --standalone  
+  - --nproc_per_node=8
   - ${program}
-  - 'train.device="mps"' # need to comment
   - 'dataset=openwebtext'
-  # - 'model=gpt2'
-  - 'model=nanogpt' # need to comment
+  - 'model=nanogpt' # - 'model=gpt2'
   - 'optimizer=adamWmsign'
-  # - 'train.train_steps=2400'
-  - 'train.train_steps=24'
+  - 'train.train_steps=24' # - 'train.train_steps=2400'
   # - 'dataset.dataset_path="/home/jasonjx/nanoGPT/data"'  # e.g., "/projects/bfgo/data" or "/home/jasonjx/nanoGPT/data"
-  - 'dataset.dataset_path="./data/dummy"' # need to comment
+  - 'dataset.dataset_path="./data/"' # need to comment
   - 'train.verbose=False'
-  # - 'train.monitor_enabled=True'
-  - 'train.monitor_enabled=False' # need to comment
+  - 'train.monitor_enabled=True'
   - 'train.use_bf16=True'
-  # - 'train.DDP=True' 
-  - 'train.DDP=false' # need to comment
+  - 'train.DDP=True' 
   - 'train.monitor_interval=200'
   - 'model.normalize_layer=True' 
   - 'model.init=stiefel'
