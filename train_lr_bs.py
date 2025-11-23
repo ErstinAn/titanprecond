@@ -1,26 +1,29 @@
 #!/usr/bin/env python
 """
-DDP training script for Llama models on FineWeb or memmap datasets,
-with batch-size and learning-rate schedules.
+Example runs:
 
-Example usage (2 GPUs):
-----------------------
+GPT-2 + openweb
 torchrun --nproc_per_node=2 train_lr_bs.py \
-  --dataset fineweb \
-  --hf_model_name meta-llama/Meta-Llama-3-8B \
-  --fineweb_name HuggingFaceFW/fineweb-edu \
-  --fineweb_config sample-10BT \
+  --hf_model_name gpt2 \
+  --dataset openwebtext \
   --streaming \
+  --dist_type ddp \
   --block_size 1024 \
-  --batch_size 8 \
+  --batch_size 2 \
   --grad_accum_steps 4 \
   --auto_bs \
   --bs_type WSD \
   --lr_type WSD \
-  --max_steps 1000 \
-  --wandb_log \
-  --wandb_project your_project_name
-----------------------
+  --max_steps 1000
+
+llama3 + fineweb + fsdp
+torchrun --nproc_per_node=2 train_lr_bs.py \
+  --hf_model_name meta-llama/Meta-Llama-3-8B \
+  --dataset fineweb \
+  --fineweb_name HuggingFaceFW/fineweb-edu \
+  --fineweb_config sample-10BT \
+  --streaming \
+  --dist_type fsdp
 """
 
 import os
@@ -33,6 +36,11 @@ import numpy as np
 import torch
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.distributed.fsdp import (
+    FullyShardedDataParallel as FSDP,
+    FullStateDictConfig,
+    StateDictType,
+)
 
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from datasets import load_dataset
@@ -67,7 +75,7 @@ def setup_distributed(backend="nccl"):
             torch.cuda.set_device(local_rank)
         return rank, world_size, local_rank
 
-    # Fallback: single-process, no DDP
+    # Fallback: single-process, no DDP/FSDP
     rank, world_size, local_rank = 0, 1, 0
     return rank, world_size, local_rank
 
@@ -248,7 +256,6 @@ class FineWebDataLoader:
         self.streaming = streaming
         self.split = split
 
-        # tokenizer: default tokenizer from HF model
         self.tokenizer = AutoTokenizer.from_pretrained(hf_model_name, use_fast=True)
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
@@ -296,9 +303,71 @@ class FineWebDataLoader:
         return x, y
 
 
+class OpenWebTextHFDataLoader:
+    """
+    HF OpenWebText dataset via `load_dataset("openwebtext")` + tokenizer.
+    """
+
+    def __init__(
+        self,
+        hf_model_name: str,
+        block_size: int,
+        batch_size: int,
+        streaming: bool = True,
+        split: str = "train",
+        seed: int = 42,
+    ):
+        self.block_size = block_size
+        self.batch_size = batch_size
+        self.streaming = streaming
+        self.split = split
+
+        self.tokenizer = AutoTokenizer.from_pretrained(hf_model_name, use_fast=True)
+        if self.tokenizer.pad_token is None:
+            self.tokenizer.pad_token = self.tokenizer.eos_token
+
+        self.dataset = load_dataset(
+            "openwebtext",
+            split=split,
+            streaming=streaming,
+        )
+
+        if dist.is_initialized():
+            rank = dist.get_rank()
+            seed = seed + rank
+
+        if not streaming:
+            self.dataset = self.dataset.shuffle(seed=seed)
+
+        self._iterator = iter(self.dataset)
+
+    def _next_text(self):
+        try:
+            sample = next(self._iterator)
+        except StopIteration:
+            self._iterator = iter(self.dataset)
+            sample = next(self._iterator)
+        return sample["text"]
+
+    def get_batch(self, device):
+        texts = [self._next_text() for _ in range(self.batch_size)]
+        enc = self.tokenizer(
+            texts,
+            return_tensors="pt",
+            padding="max_length",
+            truncation=True,
+            max_length=self.block_size + 1,
+        )
+        input_ids = enc["input_ids"]
+        x = input_ids[:, :-1].to(device)
+        y = input_ids[:, 1:].to(device)
+        return x, y
+
+
 class MemmapDataLoader:
     """
     Memmap dataset (GPT-style): expects {train, val}.bin in data_dir, dtype=uint16.
+    Typically for openwebtext that you pre-tokenized with GPT2 tokenizer.
     """
 
     def __init__(
@@ -348,29 +417,34 @@ def train(args):
         device = torch.device("cpu")
 
     if is_main_process():
-        print(f"Running training on world_size={world_size}")
+        print(f"Running training on world_size={world_size}, dist_type={args.dist_type}")
         print(f"Using device: {device}")
 
     # Seed with rank offset
     set_seed(args.seed + rank)
 
-    # Model
+    # Model (load on CPU by default; we'll move/wrap below)
     if is_main_process():
         print(f"Loading HF model: {args.hf_model_name}")
 
     model = AutoModelForCausalLM.from_pretrained(
         args.hf_model_name,
         torch_dtype=torch.bfloat16 if torch.cuda.is_available() else None,
+        device_map=None,  # keep on CPU for FSDP friendliness
     )
-    model.to(device)
 
     # Count params for logging / wandb
     total_params = sum(p.numel() for p in model.parameters())
     total_params_m = total_params / 1e6
 
-    # Wrap with DDP if distributed
-    if world_size > 1 and torch.cuda.is_available():
-        model = DDP(model, device_ids=[local_rank])
+    # Wrap with FSDP / DDP / nothing
+    if args.dist_type == "fsdp":
+        model.to(device)
+        model = FSDP(model)
+    else:
+        model.to(device)
+        if world_size > 1:
+            model = DDP(model, device_ids=[local_rank])
 
     # Data loaders
     if args.dataset == "fineweb":
@@ -399,6 +473,27 @@ def train(args):
             split="train",
             seed=args.seed + 1,
         )
+
+    elif args.dataset == "openwebtext":
+        if is_main_process():
+            print("Using HF openwebtext dataset")
+        train_loader = OpenWebTextHFDataLoader(
+            hf_model_name=args.hf_model_name,
+            block_size=args.block_size,
+            batch_size=args.batch_size,
+            streaming=args.streaming,
+            split="train",
+            seed=args.seed,
+        )
+        val_loader = OpenWebTextHFDataLoader(
+            hf_model_name=args.hf_model_name,
+            block_size=args.block_size,
+            batch_size=args.batch_size,
+            streaming=args.streaming,
+            split="train",
+            seed=args.seed + 1,
+        )
+
     elif args.dataset == "memmap":
         if is_main_process():
             print(f"Using memmap dataset at: {args.data_dir}")
@@ -414,6 +509,7 @@ def train(args):
             batch_size=args.batch_size,
             split="val",
         )
+
     else:
         raise ValueError(f"Unknown dataset: {args.dataset}")
 
@@ -447,7 +543,8 @@ def train(args):
                 short_model_name = args.hf_model_name.split("/")[-1]
                 run_name = (
                     f"{short_model_name}-params{total_params_m:.0f}M-"
-                    f"dset{args.dataset}-bs{args.batch_size}-autoBS{args.auto_bs}"
+                    f"dset{args.dataset}-bs{args.batch_size}-autoBS{args.auto_bs}-"
+                    f"{args.dist_type}"
                 )
             config = vars(args).copy()
             config["world_size"] = world_size
@@ -481,7 +578,7 @@ def train(args):
         loss_tensor = torch.stack(losses)
         if dist.is_initialized():
             dist.all_reduce(loss_tensor, op=dist.ReduceOp.SUM)
-            loss_tensor = loss_tensor / world_size
+            loss_tensor = loss_tensor / dist.get_world_size()
         mean_loss = loss_tensor.mean().item()
         model.train()
         if is_main_process():
@@ -506,7 +603,7 @@ def train(args):
         for micro_step in range(current_grad_accum):
             x, y = train_loader.get_batch(device)
 
-            use_no_sync = isinstance(model, DDP) and (micro_step < current_grad_accum - 1)
+            use_no_sync = hasattr(model, "no_sync") and (micro_step < current_grad_accum - 1)
             if use_no_sync:
                 with model.no_sync():
                     outputs = model(input_ids=x, labels=y)
@@ -517,7 +614,7 @@ def train(args):
                 loss = outputs.loss / current_grad_accum
                 loss.backward()
 
-        # LR update from your-style scheduler
+        # LR update (your scheduler)
         lr = get_lr(
             it=global_step,
             max_iters=args.max_steps,
@@ -533,10 +630,11 @@ def train(args):
         global_step += 1
 
         # Logging
+        world_sz = dist.get_world_size() if dist.is_initialized() else 1
         if is_main_process() and (global_step % args.log_interval == 0 or global_step == 1):
             elapsed = time.time() - start_time
             steps_per_sec = global_step / max(1e-9, elapsed)
-            tokens_per_step = current_grad_accum * world_size * args.batch_size * args.block_size
+            tokens_per_step = current_grad_accum * world_sz * args.batch_size * args.block_size
             print(
                 f"[step {global_step}/{args.max_steps}] "
                 f"loss={loss.item():.4f} lr={lr:.3e} "
@@ -562,9 +660,24 @@ def train(args):
             if is_main_process() and val_loss < best_val_loss:
                 best_val_loss = val_loss
                 os.makedirs(args.out_dir, exist_ok=True)
-                ckpt_path = os.path.join(args.out_dir, "best.pt")
-                model_to_save = model.module if isinstance(model, DDP) else model
-                model_to_save.save_pretrained(ckpt_path)
+                ckpt_path = os.path.join(args.out_dir, "best")
+
+                # Save in HF format. For FSDP we gather a full state dict.
+                if isinstance(model, FSDP):
+                    full_cfg = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
+                    with FSDP.state_dict_type(model, StateDictType.FULL_STATE_DICT, full_cfg):
+                        state_dict = model.state_dict()
+                    base_model = AutoModelForCausalLM.from_pretrained(
+                        args.hf_model_name,
+                        torch_dtype=torch.float32,
+                        device_map="cpu",
+                    )
+                    base_model.load_state_dict(state_dict, strict=False)
+                    base_model.save_pretrained(ckpt_path)
+                else:
+                    model_to_save = model.module if isinstance(model, DDP) else model
+                    model_to_save.save_pretrained(ckpt_path)
+
                 print(f"  (new best val loss, saved to {ckpt_path})")
                 if wandb_run is not None:
                     import wandb
@@ -585,7 +698,7 @@ def train(args):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="DDP training for Llama on FineWeb or memmap data with BS+LR schedule"
+        description="DDP/FSDP training for HF causal LM (GPT2/LLaMA/etc) on FineWeb / OpenWebText / memmap with BS+LR schedule"
     )
 
     # Model
@@ -593,14 +706,23 @@ def parse_args():
         "--hf_model_name",
         type=str,
         default="meta-llama/Meta-Llama-3-8B",
-        help="HF model id, e.g. meta-llama/Meta-Llama-3-8B",
+        help="HF model id, e.g. 'meta-llama/Meta-Llama-3-8B' or 'gpt2'",
+    )
+
+    # Dist type
+    parser.add_argument(
+        "--dist_type",
+        type=str,
+        default="ddp",
+        choices=["ddp", "fsdp"],
+        help="Distributed wrapper type",
     )
 
     # Dataset options
     parser.add_argument(
         "--dataset",
         type=str,
-        choices=["fineweb", "memmap"],
+        choices=["fineweb", "openwebtext", "memmap"],
         default="fineweb",
         help="Which dataset to use",
     )
@@ -619,12 +741,12 @@ def parse_args():
     parser.add_argument(
         "--streaming",
         action="store_true",
-        help="Use streaming mode for FineWeb (recommended for large datasets)",
+        help="Use streaming mode for HF datasets (FineWeb / openwebtext)",
     )
     parser.add_argument(
         "--data_dir",
         type=str,
-        default="./data",
+        default="./data/openwebtext",
         help="Data directory for memmap dataset (train.bin / val.bin)",
     )
 
@@ -686,7 +808,7 @@ def parse_args():
     parser.add_argument(
         "--wandb_project",
         type=str,
-        default="llama_fineweb_bs_schedule",
+        default="hf_bs_schedule",
         help="wandb project name",
     )
     parser.add_argument(
