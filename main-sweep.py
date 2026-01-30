@@ -108,9 +108,9 @@ def main(cfg: DictConfig):
     if 'landing_lambda' in wandb_config:
         cfg.optimizer.landing_lambda = wandb_config['landing_lambda']
 
-    # precondition side for asgo
-    if 'PredSide' in wandb_config:
-        cfg.optimizer.precond_side = wandb_config['PredSide']
+    # constraint type in Riemannian Muon
+    if 'constraint_type' in wandb_config:
+        cfg.optimizer.constraint_type = wandb_config['constraint_type']
 
     OmegaConf.resolve(cfg)
     if rank == 0:

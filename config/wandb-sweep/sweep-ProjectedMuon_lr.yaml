@@ -11,16 +11,16 @@ command:
   - -m
   - torch.distributed.run
   - --standalone
-  - --nproc_per_node=8
+  - --nproc_per_node=4
   - ${program}
   - 'dataset=openwebtext'
   - 'model=gpt2'
   - 'optimizer=ProjectedMuon'
   - 'train.train_steps=2400'
   - 'train.batch_size=32'
-  - 'dataset.dataset_path="/home/jasonjx/nanoGPT/data"'
+  - 'dataset.dataset_path="/home/jasonjx/modded_nanogpt/data"'
   - 'train.verbose=False'
-  - 'train.monitor_enabled=True'
+  - 'train.monitor_enabled=False'
   - 'train.DDP=True'
   - 'train.use_bf16=True'
   - 'train.monitor_interval=200'
@@ -38,8 +38,10 @@ metric:
   goal: minimize
 
 parameters:
+  constraint_type:
+    values: ['spectral', 'frobenius', 'oblique']
   lr:
-    values: [5e-4, 7e-4, 1e-3, 1.5e-3, 2e-3]
+    values: [5e-4, 7e-4, 1e-3, 5e-3, 1e-2]
 
-name: ProjectedMuon_lr_sweep
+name: ProjectedMuon_lrANDctype_sweep
 project: NanoChat|Token2.5B|Tuned|bf16
