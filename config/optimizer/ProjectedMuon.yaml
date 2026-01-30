@@ -1,0 +1,8 @@
+optimizer_name: "ProjectedMuon"
+learning_rate: 1e-4
+constraint_type: oblique # "spectral" or "frobenius" or "oblique"'frobenius''oblique'
+weight_decay: 0.0
+beta1: 0.9
+radius_scale: 2.0
+use_retraction: true
+qk_split: false

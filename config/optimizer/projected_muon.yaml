@@ -1,8 +1,0 @@
-optimizer_name: "projected_muon"
-learning_rate: 0.01
-sublr: 0.01
-weight_decay: 0.0
-beta1: 0.9
-retraction: "landing"  # "landing" or "msign"
-landing_lambda: 65.0
-alignment: True

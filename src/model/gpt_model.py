@@ -4,7 +4,7 @@ Notable features:
 - rotary embeddings (and no positional embeddings)
 - QK norm
 - untied weights for token embedding and lm_head
-- relu^2 activation in MLP
+- SwiGLU activation in MLP
 - norm after token embedding
 - no learnable params in rmsnorm
 - no bias in linear layers
@@ -61,7 +61,7 @@ class CausalSelfAttention(nn.Module):
         self.c_q = nn.Linear(self.n_embd, self.n_head * self.head_dim, bias=False)
         self.c_k = nn.Linear(self.n_embd, self.n_kv_head * self.head_dim, bias=False)
         self.c_v = nn.Linear(self.n_embd, self.n_kv_head * self.head_dim, bias=False)
-        self.c_proj = nn.Linear(self.n_embd, self.n_embd, bias=False)
+        self.c_Aproj = nn.Linear(self.n_embd, self.n_embd, bias=False)
 
     def forward(self, x, cos_sin, kv_cache):
         B, T, C = x.size()
@@ -110,21 +110,25 @@ class CausalSelfAttention(nn.Module):
 
         # Re-assemble the heads side by side and project back to residual stream
         y = y.transpose(1, 2).contiguous().view(B, T, -1)
-        y = self.c_proj(y)
+        y = self.c_Aproj(y)
         return y
 
 
 class MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.c_fc = nn.Linear(config.n_embd, 4 * config.n_embd, bias=False)
-        self.gelu = nn.GELU()
-        self.c_proj = nn.Linear(4 * config.n_embd, config.n_embd, bias=False)
+        # SwiGLU: uses two projections to hidden dimension, one for gate and one for values
+        hidden_dim = 4 * config.n_embd
+        self.c_fc = nn.Linear(config.n_embd, hidden_dim, bias=False)  # gate projection
+        self.c_fc2 = nn.Linear(config.n_embd, hidden_dim, bias=False)  # up projection
+        self.c_Mproj = nn.Linear(hidden_dim, config.n_embd, bias=False)  # down projection
 
     def forward(self, x):
-        x = self.c_fc(x)
-        x = self.gelu(x)
-        x = self.c_proj(x)
+        # SwiGLU: SiLU(gate) * up
+        gate = F.silu(self.c_fc(x))  # apply SiLU (Swish) activation to gate
+        up = self.c_fc2(x)  # no activation on up projection
+        x = gate * up  # element-wise multiplication (gating mechanism)
+        x = self.c_Mproj(x)  # project back down to model dimension
         return x
 
 
@@ -172,22 +176,22 @@ class GPT(nn.Module):
 
     def init_weights(self):
         self.apply(self._init_weights)
-        if self.config.init == 'normal':
-            # zero out classifier weights
-            torch.nn.init.zeros_(self.lm_head.weight)
-            # zero out c_proj weights in all blocks
-            for block in self.transformer.h:
-                torch.nn.init.zeros_(block.mlp.c_proj.weight)
-                torch.nn.init.zeros_(block.attn.c_proj.weight)
-        elif self.config.init == 'stiefel':
-            self.apply(self._orthogonal_init_weights)
-            assert self.lm_head.weight.data.size(0) > self.lm_head.weight.data.size(1), "lm_head must have shape (vocab_size, n_embd) with vocab_size > n_embd for orthogonal init"
-            assert self.transformer.wte.weight.data.size(0) > self.transformer.wte.weight.data.size(1), "wte must have shape (vocab_size, n_embd) with vocab_size > n_embd for orthogonal init"
-            with torch.no_grad():
-                emb_scale = math.sqrt(self.transformer.wte.weight.size(1))
-                self.transformer.wte.weight.copy_(emb_scale * F.normalize(self.transformer.wte.weight, p=2, dim=1)) # Normalize embedding weights through the d_dim
-        else:
-            raise NotImplementedError(f"Initialization method {self.config.init} not implemented")
+        # if self.config.init == 'normal':
+        #     # zero out classifier weights
+        #     # torch.nn.init.zeros_(self.lm_head.weight)
+        #     # zero out c_proj weights in all blocks
+        #     # for block in self.transformer.h:
+        #     #     torch.nn.init.zeros_(block.mlp.c_proj.weight)
+        #     #     torch.nn.init.zeros_(block.attn.c_proj.weight)
+        # elif self.config.init == 'stiefel':
+        #     self.apply(self._orthogonal_init_weights)
+        #     assert self.lm_head.weight.data.size(0) > self.lm_head.weight.data.size(1), "lm_head must have shape (vocab_size, n_embd) with vocab_size > n_embd for orthogonal init"
+        #     assert self.transformer.wte.weight.data.size(0) > self.transformer.wte.weight.data.size(1), "wte must have shape (vocab_size, n_embd) with vocab_size > n_embd for orthogonal init"
+        #     with torch.no_grad():
+        #         emb_scale = math.sqrt(self.transformer.wte.weight.size(1))
+        #         self.transformer.wte.weight.copy_(emb_scale * F.normalize(self.transformer.wte.weight, p=2, dim=1)) # Normalize embedding weights through the d_dim
+        # else:
+        #     raise NotImplementedError(f"Initialization method {self.config.init} not implemented")
         # init the rotary embeddings
         head_dim = self.config.n_embd // self.config.n_head
         cos, sin = self._precompute_rotary_embeddings(self.rotary_seq_len, head_dim)

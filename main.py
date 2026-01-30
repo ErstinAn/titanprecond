@@ -66,7 +66,7 @@ def main(cfg: DictConfig):
             # project='AdaShampoo',
             name=f'{cfg.optimizer.optimizer_name}_lr:{cfg.optimizer.learning_rate}_Time:{timestamp}',
             reinit=True,
-            resume="never",  # 显式禁止恢复
+            resume="never",
             dir = str(wandb_dir),
         )
         config_dict = OmegaConf.to_container(cfg, resolve=True)
@@ -109,6 +109,8 @@ def main(cfg: DictConfig):
             print(f"Initializing training monitor (interval={monitor_interval})...")
             print("Registering activation hooks for monitoring...")
             monitor.register_activation_hooks(model)
+            print("Registering QK logits hooks for monitoring...")
+            monitor.register_qk_logits_hooks(model)
 
     # Initialize NaN detector (especially important when model.normalize=False)
     enable_nan_detection = cfg.train.get('enable_nan_detection', True)
@@ -129,8 +131,54 @@ def main(cfg: DictConfig):
     elif rank == 0:
         print(f"Mixed precision training disabled (using FP32)")
 
+    # Initialize checkpoint saving
+    checkpoint_enabled = cfg.train.get('checkpoint', {}).get('enabled', False)
+    checkpoint_dir = None
+    checkpoint_steps = set()
+    if checkpoint_enabled and rank == 0:
+        # Create checkpoint directory with timestamp: {HH}_{DD}_{MM}
+        timestamp = datetime.datetime.now().strftime("%H_%d_%m")
+        checkpoint_base = cfg.train.checkpoint.get('save_dir', './checkpoints')
+        checkpoint_dir = Path(checkpoint_base) / timestamp
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        print(f"Checkpoint saving enabled. Directory: {checkpoint_dir}")
+
+        # Calculate milestone steps (0%, 25%, 50%, 75%, 100%)
+        train_steps = cfg.train.train_steps
+        checkpoint_steps = {
+            0,                           # Initial (before training)
+            train_steps // 4,            # 25%
+            train_steps // 2,            # 50%
+            3 * train_steps // 4,        # 75%
+            train_steps - 1              # Final (100%)
+        }
+        print(f"Checkpoint milestones: {sorted(checkpoint_steps)}")
+
+    def save_checkpoint(step, name=None):
+        """Save checkpoint at the given step."""
+        if not checkpoint_enabled or rank != 0:
+            return
+
+        if name is None:
+            name = f"step_{step}.pt"
+
+        checkpoint_path = checkpoint_dir / name
+        checkpoint = {
+            'step': step,
+            'model_state_dict': model.module.state_dict() if cfg.train.DDP else model.state_dict(),
+            'optimizer_state_dict': optimizer_class.state_dict(),
+            'lr_schedulers': [sched.state_dict() for sched in lr_scheduler_list],
+            'config': OmegaConf.to_container(cfg),
+        }
+        torch.save(checkpoint, checkpoint_path)
+        print(f"[Checkpoint] Saved checkpoint at step {step}: {checkpoint_path}")
+
     if rank == 0:
         print("Training process start!")
+
+    # Save initial checkpoint (step 0, before training)
+    if checkpoint_enabled and rank == 0 and 0 in checkpoint_steps:
+        save_checkpoint(0, "initial.pt")
 
     ############### Training Loop ###############
 
@@ -230,6 +278,13 @@ def main(cfg: DictConfig):
             run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]}, step=step)
         if cfg.train.DDP:
             dist.barrier()
+
+        # Save checkpoint at milestone steps
+        if checkpoint_enabled and rank == 0 and step in checkpoint_steps and step != 0:
+            if step == cfg.train.train_steps - 1:
+                save_checkpoint(step, "final.pt")
+            else:
+                save_checkpoint(step)
 
         # Wait for the validation to finish
         if cfg.train.DDP:

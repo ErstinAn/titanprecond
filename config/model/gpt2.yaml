@@ -1,5 +1,5 @@
 model_name: 'GPT2'
-n_kv_head: 6
+n_kv_head: 3
 n_layers: 12
 n_head: 6
 block_size: 512

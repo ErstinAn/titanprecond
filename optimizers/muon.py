@@ -28,8 +28,8 @@ class muon(torch.optim.Optimizer):
         ns_steps: The number of Newton-Schulz iteration steps to use.
     """
     def __init__(self, params, names, cfg):
-        defaults = dict(lr=cfg.optimizer.learning_rate, weight_decay=cfg.optimizer.weight_decay, 
-        momentum=cfg.optimizer.beta1, beta2=cfg.optimizer.beta2, damping=cfg.optimizer.damping)
+        defaults = dict(lr=cfg.optimizer.learning_rate, weight_decay=cfg.optimizer.weight_decay,
+        momentum=cfg.optimizer.beta1, beta2=cfg.optimizer.beta2, damping=cfg.optimizer.damping, nesterov=cfg.optimizer.nesterov)
         optim_groups = []
         for name, param in zip(names, params):
             state = {
@@ -38,8 +38,11 @@ class muon(torch.optim.Optimizer):
             }
             optim_groups.append(state)
         super().__init__(optim_groups, defaults)
-        self.wqk_names = {"c_q", "c_k"} if cfg.optimizer.qk_split else {}
+        # QK split configuration (for GQA support)
+        self.q_names = {"c_q"} if cfg.optimizer.qk_split else {}
+        self.kv_names = {"c_k", "c_v"} if cfg.optimizer.qk_split else {}
         self.n_head = cfg.model.n_head
+        self.n_kv_head = cfg.model.n_kv_head
 
     @torch.no_grad()
     def step(self, closure = None):
@@ -48,11 +51,23 @@ class muon(torch.optim.Optimizer):
             for p in group['params']:
                 if p.grad is None:
                     continue
-                if any(qkname in name for qkname in self.wqk_names) and p.ndim >= 2:
-                    grad = rearrange(p.grad, 'n (h d) -> h n d', h = self.n_head)
-                else:         
+
+                # === 1. Reshape Logic (GQA-aware) ===
+                # NOTE: nn.Linear weight shape is (out_features, in_features)
+                # For c_q: (n_head * head_dim, n_embd) -> we split FIRST dim by n_head
+                # For c_k/v: (n_kv_head * head_dim, n_embd) -> we split FIRST dim by n_kv_head
+                is_reshaped = False
+                if any(qname in name for qname in self.q_names) and p.ndim >= 2:
+                    grad = rearrange(p.grad, '(h d) n -> h d n', h=self.n_head)
+                    is_reshaped = True
+                    reshape_heads = self.n_head
+                elif any(kvname in name for kvname in self.kv_names) and p.ndim >= 2:
+                    grad = rearrange(p.grad, '(h d) n -> h d n', h=self.n_kv_head)
+                    is_reshaped = True
+                    reshape_heads = self.n_kv_head
+                else:
                     grad = p.grad
-                
+
                 # Get state for this parameter
                 state = self.state[p]
                 if len(state) == 0:
@@ -61,46 +76,42 @@ class muon(torch.optim.Optimizer):
                     state['step'] = 0
                     if p.ndim == 1:
                         state['v'] = torch.zeros_like(grad)
-                
-                # Apply momentum
+
+                # Apply momentum: buf = beta * buf + grad (simple momentum, not EMA)
                 buf = state['momentum_buffer']
-                buf.lerp_(grad, 1 - group['momentum'])
-                
-                # Skip the Nesterov momentum here to make the comparison fair
-                # if group['nesterov']:
-                #     update = grad.lerp(buf, group['momentum'])
-                # else:
-                #     update = buf.clone()
-                
+                buf.mul_(group['momentum']).add_(grad)
+
+                if group['nesterov']:
+                    update = grad.add(buf, alpha=group['momentum'])
+                else:
+                    update = buf.clone()
+
                 # Apply orthogonalization only for parameters with ndim >= 2
                 assert p.ndim >= 2, "This optimizer now only works for parameters with ndim >= 2"
-                if buf.ndim == 4:
-                    buf = buf.view(len(buf), -1)
-                    
+                if update.ndim == 4:
+                    update = update.view(len(update), -1)
+
                 # Apply Newton-Schulz orthogonalization
-                # u, _, vh = torch.linalg.svd(buf, full_matrices = False)
-                # update = u @ vh
-                update = zeropower_via_newtonschulz5(buf, steps = 5)
+                update = zeropower_via_newtonschulz5(update, steps = 5)
 
                 state['update'].copy_(update)
+
                 # Reshape back if needed
                 if p.ndim == 4:
                     update = update.view(p.shape)
-                elif any(qkname in group['name'] for qkname in self.wqk_names):
+                elif is_reshaped:
                     if state['step'] == 0:
-                        print('reshaping 3D qk update back to 2D')
-                    update = rearrange(update, 'h n d -> n (h d)', h = self.n_head)
+                        print(f'reshaping 3D qk update back to 2D for {name}')
+                    update = rearrange(update, 'h d n -> (h d) n', h=reshape_heads)
+
                 state['step'] += 1
                 update = update / (1 - group['momentum'] ** state['step'])
                 update = (0.2 * math.sqrt(max(p.size(-2), p.size(-1))) * update)
-                # Apply the scaled update
-                # scale = (max(1, p.size(-2) / p.size(-1)) ** 0.5) / (1 - group['momentum'] ** state['step'])
-                    
-                
+
                 # Apply weight decay
                 if group['weight_decay'] > 0:
                     p.mul_(1 - group['lr'] * group['weight_decay'])
-                
+
                 # Apply the update
                 p.add_(update, alpha=-group['lr'])
 

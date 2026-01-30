@@ -25,6 +25,7 @@ train:
   verbose: false # Enable detailed training logs
   monitor_enabled: True # Enable monitoring spectral norm of weight/gradient/updates matrices
   monitor_interval: 200 # Monitor every 200 steps
+  log_update: true  # Log update direction for monitoring
   train_verbose_step: 10
   randomlized: False # If True, fixed the random seed for reproducibility
   seed: 42
@@ -43,4 +44,9 @@ train:
   # validation Parameters:
   val_iters: 200
   val_steps: 100
-  
+  # ------------------------------------------------------------------
+  # Checkpoint Parameters:
+  checkpoint:
+    enabled: false              # Toggle checkpoint saving
+    save_dir: "./checkpoints"   # Base directory for checkpoints
+

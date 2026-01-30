@@ -14,7 +14,11 @@ class TrainingMonitor:
         self.rank = rank
         self.activation_hooks = []
         self.activation_outputs = {}
+        self.swiglu_outputs = {}  # Store SwiGLU activation values
         self.step_count = 0
+        # QK logits monitoring storage
+        self.qk_temp_storage = {}      # Temporary storage for q tensors (cleared after k hook)
+        self.qk_logits_max = {}        # Store max QK logits per layer (scalar)
 
     def should_monitor(self, step: int) -> bool:
         """Check if current step should be monitored."""
@@ -57,11 +61,11 @@ class TrainingMonitor:
             # Spectral norm (largest singular value)
             spectral_norm = S[0].item() if len(S) > 0 else 0.0
 
-            # 1-RMS norm (row-wise max norm)
-            row_max_norm = torch.max(torch.norm(tensor_cpu, dim=1, p=2)).item()
+            # Frobenius norm
+            frobenius_norm = torch.norm(tensor_cpu, p='fro').item()
 
-            # RMS → infinity norm (column-wise max norm)
-            col_max_norm = torch.max(torch.norm(tensor_cpu, dim=0, p=2)).item()
+            # output-wise max norm
+            output_max_norm = torch.max(torch.norm(tensor_cpu, dim=-1, p=2)).item()
 
             # sign norm
             sign_norm = torch.max(torch.abs(S)).item()
@@ -83,8 +87,8 @@ class TrainingMonitor:
             return {
                 f"{name}_Nuclear": nuclear_norm,
                 f"{name}_Spectral": spectral_norm,
-                f"{name}_row": row_max_norm,
-                f"{name}_col": col_max_norm,
+                f"{name}_Frobenius": frobenius_norm,
+                f"{name}_output_max": output_max_norm,
                 f"{name}_Sign": sign_norm,
                 f"{name}_Erank": effective_rank
             }
@@ -178,6 +182,13 @@ class TrainingMonitor:
                         output_2d = output
                     self.activation_outputs[name] = output_2d.detach()
 
+        # Hook for SwiGLU output (input to mlp.c_proj)
+        def swiglu_hook_fn(module, input, output, name):
+            if self.should_monitor(self.step_count):
+                # input[0] is the input to c_proj, which is the SwiGLU output (gate * up)
+                if isinstance(input, tuple) and len(input) > 0:
+                    self.swiglu_outputs[name] = input[0].detach()
+
         # Register hooks for common activation layers
         for name, module in model.named_modules():
             if isinstance(module, (nn.ReLU, nn.GELU, nn.Tanh, nn.Sigmoid, nn.LeakyReLU, nn.SiLU)):
@@ -186,6 +197,104 @@ class TrainingMonitor:
                     lambda module, input, output, n=clean_name: hook_fn(module, input, output, n)
                 )
                 self.activation_hooks.append(hook)
+
+        # Register hooks for mlp.c_Mproj layers (to capture SwiGLU output)
+        for name, module in model.named_modules():
+            if 'mlp.c_Mproj' in name and isinstance(module, nn.Linear):
+                clean_name = name.replace('.', '_').replace('/', '_')
+                hook = module.register_forward_hook(
+                    lambda m, inp, out, n=clean_name: swiglu_hook_fn(m, inp, out, n)
+                )
+                self.activation_hooks.append(hook)
+
+    def register_qk_logits_hooks(self, model: nn.Module):
+        """Register hooks on c_q and c_k to compute max QK logits."""
+        # Build module dict for looking up attention modules
+        module_dict = dict(model.named_modules())
+
+        def c_q_hook(module, input, output, layer_name):
+            """Store q tensor temporarily when monitoring."""
+            if self.should_monitor(self.step_count):
+                # output shape: (B, T, n_head * head_dim)
+                self.qk_temp_storage[layer_name] = output.detach()
+
+        def c_k_hook(module, input, output, layer_name, head_dim):
+            """Compute max QK logits immediately, then clear q."""
+            if self.should_monitor(self.step_count):
+                if layer_name not in self.qk_temp_storage:
+                    return
+
+                q = self.qk_temp_storage[layer_name]  # (B, T, n_head * head_dim)
+                k = output.detach()                    # (B, T, n_kv_head * head_dim)
+
+                # Reshape to (B, T, H, D) then transpose to (B, H, T, D)
+                B, T, _ = q.shape
+                n_head = q.shape[-1] // head_dim
+                n_kv_head = k.shape[-1] // head_dim
+
+                q = q.view(B, T, n_head, head_dim).transpose(1, 2)      # (B, H, T, D)
+                k = k.view(B, T, n_kv_head, head_dim).transpose(1, 2)   # (B, Hk, T, D)
+
+                # Handle MQA: repeat k heads to match q heads
+                if n_kv_head < n_head:
+                    nrep = n_head // n_kv_head
+                    k = k.repeat_interleave(nrep, dim=1)  # (B, H, T, D)
+
+                # Compute scaled QK^T and take global max
+                # QK^T shape: (B, H, T, T) → take max across all dims → scalar
+                scale = 1.0 / math.sqrt(head_dim)
+                qk_max = (torch.matmul(q, k.transpose(-2, -1)) * scale).max().item()
+
+                self.qk_logits_max[layer_name] = qk_max
+
+                # Clear temporary q storage to save memory
+                del self.qk_temp_storage[layer_name]
+
+        # Register hooks for each attention layer
+        for name, module in model.named_modules():
+            if isinstance(module, nn.Linear) and '.c_q' in name:
+                layer_name = name.rsplit('.c_q', 1)[0]  # e.g., "transformer.h.0.attn" or "module.transformer.h.0.attn"
+                # Get head_dim from the attention module
+                if layer_name in module_dict:
+                    attn_module = module_dict[layer_name]
+                    if hasattr(attn_module, 'head_dim'):
+                        head_dim = attn_module.head_dim
+
+                        hook = module.register_forward_hook(
+                            lambda m, inp, out, ln=layer_name: c_q_hook(m, inp, out, ln)
+                        )
+                        self.activation_hooks.append(hook)
+
+            elif isinstance(module, nn.Linear) and '.c_k' in name:
+                layer_name = name.rsplit('.c_k', 1)[0]
+                if layer_name in module_dict:
+                    attn_module = module_dict[layer_name]
+                    if hasattr(attn_module, 'head_dim'):
+                        head_dim = attn_module.head_dim
+
+                        hook = module.register_forward_hook(
+                            lambda m, inp, out, ln=layer_name, hd=head_dim: c_k_hook(m, inp, out, ln, hd)
+                        )
+                        self.activation_hooks.append(hook)
+
+    def get_qk_logits_metrics(self) -> Dict[str, float]:
+        """Get QK logits metrics and clear storage."""
+        metrics = {}
+
+        if self.qk_logits_max:
+            global_max = max(self.qk_logits_max.values())
+            metrics["qk_logits_max_global"] = global_max
+
+            # Per-layer metrics
+            for layer_name, max_val in self.qk_logits_max.items():
+                clean_name = layer_name.replace('.', '_')
+                metrics[f"qk_logits_max_{clean_name}"] = max_val
+
+        # Clear storage
+        self.qk_logits_max.clear()
+        self.qk_temp_storage.clear()
+
+        return metrics
 
     def monitor_activations(self) -> Dict[str, float]:
         """
@@ -206,6 +315,94 @@ class TrainingMonitor:
         self.activation_outputs.clear()
 
         return activation_metrics
+
+    def compute_swiglu_metrics(self, tensor: torch.Tensor, name: str, near_zero_threshold: float = 1e-5) -> Dict[str, float]:
+        """
+        Compute 6 metrics for SwiGLU activation values.
+
+        Args:
+            tensor: Activation tensor (B, T, D) or (N, D)
+            name: Name identifier for the tensor
+            near_zero_threshold: Threshold for near-zero ratio calculation
+
+        Returns:
+            Dictionary containing RMS, AbsMax, Kurtosis, NearZeroRatio, StableRank, TokenCosSim
+        """
+        tensor = tensor.detach().float()
+
+        # Ensure 2D: (num_tokens, hidden_dim)
+        if tensor.ndim == 3:
+            B, T, D = tensor.shape
+            tensor_2d = tensor.view(B * T, D)
+        else:
+            tensor_2d = tensor
+
+        N, D = tensor_2d.shape
+
+        try:
+            # 1. RMS
+            rms = torch.sqrt((tensor_2d ** 2).mean()).item()
+
+            # 2. AbsMax
+            abs_max = tensor_2d.abs().max().item()
+
+            # 3. Kurtosis
+            tensor_flat = tensor_2d.view(-1)
+            mean = tensor_flat.mean()
+            std = tensor_flat.std()
+            if std > 1e-8:
+                normalized = (tensor_flat - mean) / std
+                kurtosis = (normalized ** 4).mean().item() - 3.0
+            else:
+                kurtosis = 0.0
+
+            # 4. Near-zero ratio (threshold=1e-5)
+            near_zero_ratio = (tensor_flat.abs() < near_zero_threshold).float().mean().item()
+
+            # 5. Stable Rank = ||X||_F^2 / ||X||_2^2
+            fro_norm_sq = (tensor_2d ** 2).sum().item()
+            try:
+                spectral_norm = torch.linalg.svdvals(tensor_2d.cpu())[0].item()
+                stable_rank = fro_norm_sq / (spectral_norm ** 2 + 1e-8)
+            except:
+                stable_rank = 0.0
+
+            # 6. Token Cosine Similarity
+            if N > 1 and N <= 10000:  # Limit computation
+                token_norms = tensor_2d.norm(dim=1, keepdim=True) + 1e-8
+                normalized_tokens = tensor_2d / token_norms
+                cos_sim_matrix = torch.mm(normalized_tokens, normalized_tokens.t())
+                total_sim = cos_sim_matrix.sum().item() - N
+                token_cos_sim = total_sim / (N * (N - 1))
+            else:
+                token_cos_sim = 0.0
+
+            return {
+                f"{name}_RMS": rms,
+                f"{name}_AbsMax": abs_max,
+                f"{name}_Kurtosis": kurtosis,
+                f"{name}_NearZeroRatio": near_zero_ratio,
+                f"{name}_StableRank": stable_rank,
+                f"{name}_TokenCosSim": token_cos_sim,
+            }
+
+        except Exception as e:
+            print(f"Warning: SwiGLU metrics computation failed for {name}: {e}")
+            return {}
+
+    def monitor_swiglu_activations(self) -> Dict[str, float]:
+        """
+        Monitor all layers' SwiGLU activation values.
+
+        Returns:
+            Dictionary with SwiGLU activation metrics
+        """
+        metrics = {}
+        for name, tensor in self.swiglu_outputs.items():
+            stats = self.compute_swiglu_metrics(tensor, f"swiglu_{name}")
+            metrics.update(stats)
+        self.swiglu_outputs.clear()
+        return metrics
 
     def log_metrics_to_wandb(self, metrics_dict: Dict[str, Dict[str, float]], step: int):
         """
@@ -266,10 +463,10 @@ class TrainingMonitor:
                     all_metrics["preconditioners"] = precond_metrics["preconditioners"]
                     if self.rank == 0:
                         print(f"[Monitor] Step {step}: Preconditioners OK")
-                if precond_metrics["diag_weights"]:
-                    all_metrics["diag_weights"] = precond_metrics["diag_weights"]
+                if precond_metrics["diag_preconds"]:
+                    all_metrics["diag_preconds"] = precond_metrics["diag_preconds"]
                     if self.rank == 0:
-                        print(f"[Monitor] Step {step}: Diagonal Weights OK")
+                        print(f"[Monitor] Step {step}: Diagonal Preconditioners OK")
                 if precond_metrics["updates"]:
                     all_metrics["updates"] = precond_metrics["updates"]
                     if self.rank == 0:
@@ -288,6 +485,28 @@ class TrainingMonitor:
             except Exception as e:
                 if self.rank == 0:
                     print(f"[Monitor] Step {step}: Activation monitoring failed: {e}")
+
+            # Monitor SwiGLU activations
+            try:
+                swiglu_metrics = self.monitor_swiglu_activations()
+                if swiglu_metrics:
+                    all_metrics["swiglu_activations"] = swiglu_metrics
+                    if self.rank == 0:
+                        print(f"[Monitor] Step {step}: SwiGLU activations OK")
+            except Exception as e:
+                if self.rank == 0:
+                    print(f"[Monitor] Step {step}: SwiGLU monitoring failed: {e}")
+
+            # Monitor QK logits (hooks already computed during forward pass)
+            try:
+                qk_metrics = self.get_qk_logits_metrics()
+                if qk_metrics:
+                    all_metrics["qk_logits"] = qk_metrics
+                    if self.rank == 0:
+                        print(f"[Monitor] Step {step}: QK logits OK")
+            except Exception as e:
+                if self.rank == 0:
+                    print(f"[Monitor] Step {step}: QK logits monitoring failed: {e}")
 
             # Log to WandB
             try:
@@ -311,3 +530,6 @@ class TrainingMonitor:
             hook.remove()
         self.activation_hooks.clear()
         self.activation_outputs.clear()
+        self.swiglu_outputs.clear()
+        self.qk_logits_max.clear()
+        self.qk_temp_storage.clear()

@@ -1,0 +1,13 @@
+optimizer_name: "MuonSphere"
+learning_rate: 0.01
+weight_decay: 0.0
+beta1: 0.9
+nesterov: false
+
+# MuonSphere-specific hyperparameters
+constraint_type: "spectral"  # Options: "spectral", "frobenius", "oblique"
+radius_scale: 2.0            # Scale factor c for target radius R
+use_retraction: true         # Whether to apply manifold retraction after update
+
+# QK split for separate head treatment (GQA support)
+qk_split: false

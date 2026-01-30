@@ -1,6 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=qksplit_muon_debug
-#SBATCH --time=00:30:00
+#SBATCH --job-name=ProjectedMuon_debug
+#SBATCH --time=00:10:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
@@ -14,13 +14,13 @@
 #SBATCH --mail-type=all
 #SBATCH --mail-user=ka56@rice.edu
 
-# Usage: sbatch --export=MODEL=gpt2,DATASET=openwebtext,OPTIMIZER=muon,WANDB_PROJECT=debug train_model.slurm 
+# Usage: sbatch --export=MODEL=gpt2,DATASET=openwebtext,OPTIMIZER=ProjectedMuon,WANDB_PROJECT=debug train_model.slurm 
 # OR: sbatch train_model.slurm (uses defaults)
 
 # Parse environment variables with defaults
 MODEL=${MODEL:-gpt2}
 DATASET=${DATASET:-openwebtext}
-OPTIMIZER=${OPTIMIZER:-asgo}
+OPTIMIZER=${OPTIMIZER:-ProjectedMuon}
 WANDB_PROJECT=${WANDB_PROJECT:-debug}
 DATASET_PATH=${DATASET_PATH:-/projects/bfgo/data}
 
@@ -62,13 +62,13 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     dataset.dataset_path=${DATASET_PATH} \
     train.train_steps=2400 \
     train.batch_size=32 \
-    train.warmup_steps=0 \
-    train.warmup_factor=1.0 \
-    train.min_lr=1e-8 \
+    train.warmup_steps=100 \
+    train.warmup_factor=1e-3 \
+    train.min_lr=1e-6 \
     train.monitor_enabled=True \
     optimizer=${OPTIMIZER} \
-    optimizer.learning_rate=0.01 \
-    optimizer.qk_split=True \
+    optimizer.learning_rate=1e-3 \
+    optimizer.qk_split=False \
     train.monitor_interval=20 \
     train.use_bf16=True \
     model.normalize_layer=True \

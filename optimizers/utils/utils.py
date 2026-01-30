@@ -113,30 +113,30 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
     #             other_names.append(name)
     assert len(col_norm_params) >= 1, "No embedding and lm_head parameters found in the model."
     optimizers_list = []
-    if cfg.optimizer.optimizer_name != 'muon':
-        emb_optimizer = SCALE(
-            emb_params,
-            ['wte'],
-            cfg,
-            is_embed = True,
-        )
-        optimizers_list.append(emb_optimizer)
-        output_optimizer = SCALE(
-            lm_head_params,
-            ['lm_head'],
-            cfg,
-            is_output = True,
-        )
-        optimizers_list.append(output_optimizer)
-    else:
-        col_optimizer = torch.optim.AdamW(
-            col_norm_params,
-            lr = cfg.optimizer.learning_rate,
-            betas=(0.9, 0.99),
-            weight_decay=0.1,
-            eps=1e-8,
-        )
-        optimizers_list.append(col_optimizer)
+    # if cfg.optimizer.optimizer_name != 'muon':
+    #     emb_optimizer = SCALE(
+    #         emb_params,
+    #         ['wte'],
+    #         cfg,
+    #         is_embed = True,
+    #     )
+    #     optimizers_list.append(emb_optimizer)
+    #     output_optimizer = SCALE(
+    #         lm_head_params,
+    #         ['lm_head'],
+    #         cfg,
+    #         is_output = True,
+    #     )
+    #     optimizers_list.append(output_optimizer)
+    # else:
+    col_optimizer = torch.optim.AdamW(
+        col_norm_params,
+        lr = cfg.optimizer.learning_rate,
+        betas=(0.9, 0.99),
+        weight_decay=0.1,
+        eps=1e-8,
+    )
+    optimizers_list.append(col_optimizer)
 
     if matrix_params:
         if cfg.optimizer.optimizer_name == 'adamw':
@@ -146,6 +146,13 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
                 betas=(cfg.optimizer.beta1, cfg.optimizer.beta2),
                 weight_decay=cfg.optimizer.weight_decay,
                 eps=cfg.optimizer.damping,
+            )
+        elif cfg.optimizer.optimizer_name == 'muon':
+            optimizer = torch.optim.Muon(
+                matrix_params,
+                lr = cfg.optimizer.learning_rate,
+                momentum=cfg.optimizer.beta1,
+                weight_decay=cfg.optimizer.weight_decay,
             )
         else:
             module = import_module(f'optimizers.{cfg.optimizer.optimizer_name}')
