@@ -14,7 +14,7 @@ hydra:
 
 train:
   # Wandb Parameters:
-  wandb_project: ???
+  wandb_project: "debug"
   # ------------------------------------------------------------------
   # Training Parameters: 
   train_steps: 2400
