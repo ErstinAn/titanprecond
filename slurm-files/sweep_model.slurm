@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=Muon_lr_sweep
+#SBATCH --job-name=ProjectedMuon_lr_sweep
 #SBATCH --time=00:30:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
@@ -60,8 +60,8 @@ export SWEEP_CONFIG
 
 python << EOF
 import os
+import yaml  # Use PyYAML instead of OmegaConf to avoid resolving WandB variables like \${args_no_hyphens}
 import wandb
-from omegaconf import OmegaConf
 
 # Get sweep config and sweep times from environment
 sweep_config_path = os.environ.get('SWEEP_CONFIG', '/u/kan1/Manifold_Muon/config/wandb-sweep/111.yaml')
@@ -69,8 +69,9 @@ sweep_times = int(os.environ.get('SWEEP_TIMES', '3'))
 
 print(f'Loading sweep configuration from: {sweep_config_path}')
 
-sweep_cfg = OmegaConf.load(sweep_config_path)
-sweep_cfg = OmegaConf.to_container(sweep_cfg, resolve=True)
+# Use PyYAML to load config - it won't try to resolve \${...} variables
+with open(sweep_config_path, 'r') as f:
+    sweep_cfg = yaml.safe_load(f)
 
 # Extract project name from sweep config
 project_name = sweep_cfg.get('project', 'NanoChat|Token2.5B|Tuned')

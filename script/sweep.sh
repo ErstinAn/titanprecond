@@ -56,35 +56,34 @@ export GPU_COUNT="$gpu_count"
 echo ""
 echo "=== Starting WandB Sweep ==="
 
-with-proxy python << 'EOF'
+with-proxy python << EOF
 import os
-import subprocess
+import yaml  # Use PyYAML instead of OmegaConf to avoid resolving WandB variables like \${args_no_hyphens}
 import wandb
-from omegaconf import OmegaConf
 
-# Get configuration from environment
-sweep_config_path = os.environ.get('SWEEP_CONFIG')
+# Get sweep config and sweep times from environment
+sweep_config_path = os.environ.get('SWEEP_CONFIG', '/u/kan1/Manifold_Muon/config/wandb-sweep/111.yaml')
 sweep_times = int(os.environ.get('SWEEP_TIMES', '3'))
-gpu_count = int(os.environ.get('GPU_COUNT', '1'))
 
 print(f'Loading sweep configuration from: {sweep_config_path}')
 
-sweep_cfg = OmegaConf.load(sweep_config_path)
-sweep_cfg = OmegaConf.to_container(sweep_cfg, resolve=True)
+# Use PyYAML to load config - it won't try to resolve \${...} variables
+with open(sweep_config_path, 'r') as f:
+    sweep_cfg = yaml.safe_load(f)
 
 # Extract project name from sweep config
 project_name = sweep_cfg.get('project', 'NanoChat|Token2.5B|Tuned')
 entity_name = 'ParameterEfficient_Landing'
 
 print(f'Creating WandB sweep...')
-print(f' Project: {project_name}')
-print(f' Entity: {entity_name}')
+print(f'  Project: {project_name}')
+print(f'  Entity: {entity_name}')
 
 sweep_id = wandb.sweep(sweep=sweep_cfg, project=project_name, entity=entity_name)
 print(f'Sweep ID: {sweep_id}')
 
 print(f'Starting sweep agent ({sweep_times} runs)...')
-wandb.agent(sweep_id, function=None, count=sweep_times)
+wandb.agent(sweep_id, count=sweep_times, function=None)
 EOF
 
 echo ""
