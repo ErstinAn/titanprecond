@@ -16,10 +16,10 @@ command:
   - 'dataset=openwebtext'
   - 'model=gpt2'
   - 'optimizer=RetractionMuon'
-  - 'train.train_steps=24' #should be 2400
+  - 'train.train_steps=2400'
   - 'train.batch_size=32'
-  - 'train.wandb_project="NanoChat|Token2.5B|Tuned|bf16"' #should be 
-  - 'dataset.dataset_path= "/projects/bfgo/data"' #should be "/home/jasonjx/modded_nanogpt/data"
+  - 'train.wandb_project="NanoChat|Token2.5B|Tuned|bf16"'  
+  - 'dataset.dataset_path= "/home/jasonjx/modded_nanogpt/data"'
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' 
   - 'train.DDP=True'
@@ -27,7 +27,7 @@ command:
   - 'train.monitor_interval=200'
   - 'model.normalize_layer=True'
   - 'model.init=normal'
-  - 'train.warmup_steps=0' #should be 240 
+  - 'train.warmup_steps=240'
   - 'train.warmup_factor=1e-3'
   - 'train.min_lr=1e-6'
   - 'optimizer.qk_split=True'

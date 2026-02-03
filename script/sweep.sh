@@ -16,8 +16,8 @@ export wandb_project="NanoChat|Token2.5B|Tuned|bf16"
 export dataset_path="/home/jasonjx/modded_nanogpt/data"
 export dataset="openwebtext"
 export model="gpt2"
-export sweep_config="/home/jasonjx/Manifold_Muon/config/wandb-sweep/sweep-ProjectedMuon_lr.yaml"
-export sweep_count=15
+export sweep_config="/home/jasonjx/Manifold_Muon/config/wandb-sweep/sweep-RetractionMuon_lr.yaml"
+export sweep_count=16
 
 # Count number of GPUs
 gpu_count=$(echo $cuda_devices | tr ',' '\n' | wc -l)
