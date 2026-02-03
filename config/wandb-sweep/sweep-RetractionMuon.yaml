@@ -1,0 +1,51 @@
+# This is the wandb sweep config file for RetractionMuon optimizer
+# Learning rate sweep with 5 values centered around 1e-3
+# ---------------------------------------------------------------------------------
+program: ./main.py  # relative path from /u/kan1/Manifold_Muon
+method: grid
+command:
+# —————————————————— This is the compulsory params for training ——————————————————
+  - 'env'
+  - 'OMP_NUM_THREADS=6'
+  - python
+  - -m
+  - torch.distributed.run
+  - --standalone
+  - --nproc_per_node=4
+  - ${program}
+  - 'dataset=openwebtext'
+  - 'model=gpt2'
+  - 'optimizer=RetractionMuon'
+  - 'train.train_steps=24' #should be 2400
+  - 'train.batch_size=32'
+  - 'train.wandb_project="NanoChat|Token2.5B|Tuned|bf16"' #should be 
+  - 'dataset.dataset_path= "/projects/bfgo/data"' #should be "/home/jasonjx/modded_nanogpt/data"
+  - 'train.verbose=False'
+  - 'train.monitor_enabled=True' 
+  - 'train.DDP=True'
+  - 'train.use_bf16=True'
+  - 'train.monitor_interval=200'
+  - 'model.normalize_layer=True'
+  - 'model.init=normal'
+  - 'train.warmup_steps=0' #should be 240 
+  - 'train.warmup_factor=1e-3'
+  - 'train.min_lr=1e-6'
+  - 'optimizer.qk_split=True'
+  - ${args_no_hyphens}
+
+# —————————————————— This is the hyperparams for tuning ——————————————————
+
+metric:
+  name: Test Loss
+  goal: minimize
+
+parameters:
+  optimizer.constraint_type:
+    values: ['spectral', 'frobenius', 'output_oblique', 'input_oblique']
+  optimizer.learning_rate:
+    # values: [5e-4, 7e-4]
+    values: [7e-3, 1e-2, 3e-2, 5e-2]
+
+name: RetractionMuon_lrANDctype_sweep
+project: NanoChat|Token2.5B|Tuned|bf16
+# project: NanoChat|Token2.5B|Tuned|bf16

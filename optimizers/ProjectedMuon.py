@@ -69,8 +69,8 @@ class ProjectedMuon(torch.optim.Optimizer):
         super().__init__(optim_groups, defaults)
 
         # QK split configuration
-        self.q_names = {"c_q"} if getattr(cfg.optimizer, 'qk_split', False) else {}
-        self.kv_names = {"c_k", "c_v"} if getattr(cfg.optimizer, 'qk_split', False) else {}
+        self.q_names = {"c_q"} if getattr(cfg.optimizer, 'qkv_split', False) else {}
+        self.kv_names = {"c_k", "c_v"} if getattr(cfg.optimizer, 'qkv_split', False) else {}
         self.n_head = cfg.model.n_head
         self.n_kv_head = cfg.model.n_kv_head
 
@@ -156,15 +156,24 @@ class ProjectedMuon(torch.optim.Optimizer):
                         alpha = (O * W_dir).sum()
                     projection_term = alpha * W_dir
 
-                elif ctype == 'oblique':
-                    R = c * math.sqrt(d_out / d_in)
-                    dim_col = -1
-                    col_norms = weight_view.norm(p=2, dim=dim_col, keepdim=True)
+                elif ctype == 'output_oblique':
+                    # Row normalization: each output neuron has norm R = c * sqrt(d_in)
+                    R = c * math.sqrt(d_in)
+                    row_norms = weight_view.norm(p=2, dim=-1, keepdim=True)
+                    W_rows_normed = weight_view / (row_norms + 1e-8)
+                    dots = (O * W_rows_normed).sum(dim=-1, keepdim=True)
+                    projection_term = dots * W_rows_normed
+
+                elif ctype == 'input_oblique':
+                    # Column normalization: each input neuron has norm R = c * sqrt(d_out)
+                    R = c * math.sqrt(d_out)
+                    col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
                     W_cols_normed = weight_view / (col_norms + 1e-8)
-                    dots = (O * W_cols_normed).sum(dim=dim_col, keepdim=True)
+                    dots = (O * W_cols_normed).sum(dim=-2, keepdim=True)
                     projection_term = dots * W_cols_normed
+
                 else:
-                    raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spectral', 'frobenius', or 'oblique'.")
+                    raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spectral', 'frobenius', 'output_oblique', or 'input_oblique'.")
 
                 update_direction = O - projection_term
 
@@ -179,9 +188,12 @@ class ProjectedMuon(torch.optim.Optimizer):
                     update_scale = math.sqrt(d_in) / (norm_update + 1e-8)
                     update_direction.mul_(update_scale)
 
-                elif ctype == 'oblique':
-                    dim_col = -1
-                    col_norms_update = update_direction.norm(p=2, dim=dim_col, keepdim=True)
+                elif ctype == 'output_oblique':
+                    row_norms_update = update_direction.norm(p=2, dim=-1, keepdim=True)
+                    update_direction.div_(row_norms_update + 1e-8)
+
+                elif ctype == 'input_oblique':
+                    col_norms_update = update_direction.norm(p=2, dim=-2, keepdim=True)
                     update_direction.div_(col_norms_update + 1e-8)
 
                 # === 5. Update ===
@@ -204,9 +216,11 @@ class ProjectedMuon(torch.optim.Optimizer):
                     elif ctype == 'frobenius':
                         dim_reduce = (-2, -1) if weight_view.ndim == 3 else None
                         current_val = weight_view.norm(p='fro', dim=dim_reduce, keepdim=True)
-                    elif ctype == 'oblique':
-                        dim_col = -1
-                        current_val = weight_view.norm(p=2, dim=dim_col, keepdim=True)
+                    elif ctype == 'output_oblique':
+                        current_val = weight_view.norm(p=2, dim=-1, keepdim=True)
+
+                    elif ctype == 'input_oblique':
+                        current_val = weight_view.norm(p=2, dim=-2, keepdim=True)
 
                     # Safety check: skip retraction if weight is near-zero
                     min_norm = 1e-4

@@ -41,9 +41,9 @@ def power_iteration_warm_start(W, u_init, steps=1):
     return u, v, sigma
 
 
-class MuonSphere(torch.optim.Optimizer):
+class RetractionMuon(torch.optim.Optimizer):
     """
-    MuonSphere - Muon with Manifold Retraction
+    RetractionMuon - Muon with Manifold Retraction
 
     Combines Muon's momentum-orthogonalized update with manifold retraction to
     constrain weights to lie on specific geometric manifolds.
@@ -58,10 +58,13 @@ class MuonSphere(torch.optim.Optimizer):
     Constraint Types:
     - 'spectral': ||W||_2 = R (spectral norm constraint)
     - 'frobenius': ||W||_F = R (Frobenius norm constraint)
-    - 'oblique': ||w_j||_2 = R for each column (oblique manifold)
+    - 'output_oblique': ||w_i||_2 = R for each row (output neuron constraint)
+    - 'input_oblique': ||w_j||_2 = R for each column (input neuron constraint)
 
-    where R = radius_scale * sqrt(d_out / d_in) for spectral/oblique,
-          R = radius_scale * sqrt(d_out) for frobenius.
+    where R = radius_scale * sqrt(d_out / d_in) for spectral,
+          R = radius_scale * sqrt(d_out) for frobenius,
+          R = radius_scale * sqrt(d_in) for output_oblique,
+          R = radius_scale * sqrt(d_out) for input_oblique.
 
     Arguments:
         params: Iterable of parameters to optimize
@@ -71,7 +74,7 @@ class MuonSphere(torch.optim.Optimizer):
             - optimizer.beta1: Momentum coefficient (default: 0.9)
             - optimizer.weight_decay: L2 regularization (default: 0.0)
             - optimizer.nesterov: Use Nesterov momentum (default: False)
-            - optimizer.constraint_type: 'spectral', 'frobenius', or 'oblique'
+            - optimizer.constraint_type: 'spectral', 'frobenius', 'output_oblique', or 'input_oblique'
             - optimizer.radius_scale: Scale factor c for target radius (default: 2.0)
             - optimizer.use_retraction: Whether to apply retraction (default: True)
             - optimizer.qk_split: Separate Q/K head treatment (default: False)
@@ -144,7 +147,7 @@ class MuonSphere(torch.optim.Optimizer):
                     state['momentum_buffer'] = torch.zeros_like(grad)
                     state['step'] = 0
                     if self.log_update:
-                        state['update'] = torch.zeros_like(grad)
+                        state['update'] = torch.zeros_like(p.grad)  # Use original 2D shape
                     # Initialize cached singular vector for spectral constraint
                     if ctype == 'spectral':
                         if weight_view.ndim == 3:
@@ -165,42 +168,43 @@ class MuonSphere(torch.optim.Optimizer):
                     update = buf.clone()
 
                 # === 4. Newton-Schulz Orthogonalization ===
-                assert p.ndim >= 2, "MuonSphere only works for parameters with ndim >= 2"
+                assert p.ndim >= 2, "RetractionMuon only works for parameters with ndim >= 2"
                 if update.ndim == 4:
                     update = update.view(len(update), -1)
 
                 update = zeropower_via_newtonschulz5(update, steps=5)
 
-                # Reshape back if needed for proper scaling
+                # Reshape back to p.shape only for 4D case (Conv layers)
                 if p.ndim == 4:
                     update = update.view(p.shape)
-                elif is_reshaped:
-                    if state['step'] == 0:
-                        print(f'MuonSphere: reshaping 3D qk update back to 2D for {name}')
-                    update = rearrange(update, 'h d n -> (h d) n', h=reshape_heads)
+                # Note: For qk_split case, keep update in 3D until weight update
 
                 # === 5. Scale Update (Muon scaling) ===
                 state['step'] += 1
                 # Bias correction
                 update = update / (1 - momentum ** state['step'])
                 # Muon scaling factor
-                scale = 0.2 * math.sqrt(max(p.size(-2), p.size(-1)))
+                scale = 0.2 * math.sqrt(max(weight_view.size(-2), weight_view.size(-1)))
                 update = scale * update
 
                 if self.log_update:
-                    state['update'].copy_(update)
+                    if is_reshaped:
+                        state['update'].copy_(rearrange(update, 'h d n -> (h d) n', h=reshape_heads))
+                    else:
+                        state['update'].copy_(update)
 
                 # === 6. Apply Weight Decay ===
                 if group['weight_decay'] > 0:
                     p.mul_(1 - lr * group['weight_decay'])
 
                 # === 7. Apply Update ===
-                p.add_(update, alpha=-lr)
+                weight_view.add_(update, alpha=-lr)
 
                 # === 8. Manifold Retraction ===
                 if use_retraction:
                     # Get dimensions for radius calculation
-                    d_out, d_in = p.shape[-2], p.shape[-1]
+                    # Use weight_view dimensions (which may be 3D for qk_split)
+                    d_out, d_in = weight_view.shape[-2], weight_view.shape[-1]
 
                     if ctype == 'spectral':
                         # Spectral ball: constrain ||W||_2 = R
@@ -209,12 +213,12 @@ class MuonSphere(torch.optim.Optimizer):
                         # Power iteration with warm start
                         u_cached = state['u']
                         # Handle shape for power iteration
-                        if p.ndim == 2:
-                            weight_for_pi = p.data.unsqueeze(0)
+                        if weight_view.ndim == 2:
+                            weight_for_pi = weight_view.unsqueeze(0)
                             if u_cached.ndim == 2:
                                 u_cached = u_cached.unsqueeze(0)
                         else:
-                            weight_for_pi = p.data
+                            weight_for_pi = weight_view
 
                         u, v, sigma = power_iteration_warm_start(weight_for_pi, u_cached, steps=2)
                         state['u'] = u
@@ -222,46 +226,69 @@ class MuonSphere(torch.optim.Optimizer):
                         # Safety check: skip retraction if sigma is near zero
                         sigma_scalar = sigma.abs().min().item() if sigma.numel() > 1 else sigma.abs().item()
                         if sigma_scalar < 1e-4:
-                            continue
-
-                        scale_factor = R / (sigma + 1e-8)
-                        if p.ndim == 2:
-                            p.data.mul_(scale_factor.item())
+                            pass  # Skip retraction but continue to write-back
                         else:
-                            p.data.mul_(scale_factor.view(-1, 1, 1))
+                            scale_factor = R / (sigma + 1e-8)
+                            if weight_view.ndim == 2:
+                                weight_view.mul_(scale_factor.item())
+                            else:
+                                weight_view.mul_(scale_factor.view(-1, 1, 1))
 
                     elif ctype == 'frobenius':
                         # Frobenius ball: constrain ||W||_F = R
                         R = c * math.sqrt(d_out)
 
-                        if p.ndim == 3:
-                            current_norm = p.data.norm(p='fro', dim=(-2, -1), keepdim=True)
+                        if weight_view.ndim == 3:
+                            current_norm = weight_view.norm(p='fro', dim=(-2, -1), keepdim=True)
                         else:
-                            current_norm = p.data.norm(p='fro')
+                            current_norm = weight_view.norm(p='fro')
 
                         # Safety check
                         norm_scalar = current_norm.abs().min().item() if current_norm.numel() > 1 else current_norm.abs().item()
                         if norm_scalar < 1e-4:
-                            continue
+                            pass  # Skip retraction but continue to write-back
+                        else:
+                            scale_factor = R / (current_norm + 1e-8)
+                            weight_view.mul_(scale_factor)
 
-                        scale_factor = R / (current_norm + 1e-8)
-                        p.data.mul_(scale_factor)
+                    elif ctype == 'output_oblique':
+                        # Output oblique manifold: constrain each row ||w_i||_2 = R
+                        R = c * math.sqrt(d_in)
 
-                    elif ctype == 'oblique':
-                        # Oblique manifold: constrain each column ||w_j||_2 = R
-                        R = c * math.sqrt(d_out / d_in)
+                        row_norms = weight_view.norm(p=2, dim=-1, keepdim=True)
 
-                        col_norms = p.data.norm(p=2, dim=-1, keepdim=True)
+                        # Safety check
+                        min_norm = row_norms.abs().min().item()
+                        if min_norm < 1e-4:
+                            pass  # Skip retraction but continue to write-back
+                        else:
+                            scale_factor = R / (row_norms + 1e-8)
+                            weight_view.mul_(scale_factor)
+
+                    elif ctype == 'input_oblique':
+                        # Input oblique manifold: constrain each column ||w_j||_2 = R
+                        R = c * math.sqrt(d_out)
+
+                        col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
 
                         # Safety check
                         min_norm = col_norms.abs().min().item()
                         if min_norm < 1e-4:
-                            continue
-
-                        scale_factor = R / (col_norms + 1e-8)
-                        p.data.mul_(scale_factor)
+                            pass  # Skip retraction but continue to write-back
+                        else:
+                            scale_factor = R / (col_norms + 1e-8)
+                            weight_view.mul_(scale_factor)
 
                     else:
-                        raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spectral', 'frobenius', or 'oblique'.")
+                        raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spectral', 'frobenius', 'output_oblique', or 'input_oblique'.")
+
+                # === 9. Write Back ===
+                # einops.rearrange() may return a copy, not a view, so we must
+                # explicitly copy the updated weight_view back to p.data
+                if is_reshaped:
+                    if any(qname in group['name'] for qname in self.q_names):
+                        p.data.copy_(rearrange(weight_view, 'h d n -> (h d) n', h=self.n_head))
+                    elif any(kvname in group['name'] for kvname in self.kv_names):
+                        p.data.copy_(rearrange(weight_view, 'h d n -> (h d) n', h=self.n_kv_head))
 
         return

@@ -58,13 +58,13 @@ def main(cfg: DictConfig):
         # Set WandB directory to log files/wandb (relative path for portability)
         wandb_dir = Path(__file__).parent / "logs" / "wandb"
         wandb_dir.mkdir(parents=True, exist_ok=True)
-
+        constraint = cfg.optimizer.get('constraint_type', 'None')
         run = wandb.init(
             entity = 'ParameterEfficient_Landing',
             # project=f'Train {cfg.model.model_name} on {cfg.dataset.dataset_name}',
             project=cfg.train.wandb_project,
             # project='AdaShampoo',
-            name=f'{cfg.optimizer.optimizer_name}_lr:{cfg.optimizer.learning_rate}_Time:{timestamp}',
+            name=f'{cfg.optimizer.optimizer_name}_constraint:{constraint}_lr:{cfg.optimizer.learning_rate}_Time:{timestamp}',
             reinit=True,
             resume="never",
             dir = str(wandb_dir),
@@ -80,7 +80,11 @@ def main(cfg: DictConfig):
     # Load the model and DDP model
     warnings.filterwarnings("ignore")
     model = get_LLM_network(cfg.model).to(device)
-    model.init_weights()
+    # Get constraint parameters from optimizer config (if specified)
+    constraint_type = getattr(cfg.optimizer, 'constraint_type', None)
+    radius_scale = getattr(cfg.optimizer, 'radius_scale', None)
+    qkv_split = getattr(cfg.optimizer, 'qkv_split', False)
+    model.init_weights(constraint_type=constraint_type, radius_scale=radius_scale, qkv_split=qkv_split)
     # if rank == 0:
     #     print_paramwise_parameters(model)
     #     pdb.set_trace()

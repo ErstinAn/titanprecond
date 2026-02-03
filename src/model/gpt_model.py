@@ -17,6 +17,7 @@ from functools import partial
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from einops import rearrange
 
 
 def norm(x):
@@ -174,24 +175,17 @@ class GPT(nn.Module):
         # Cast the embeddings from fp32 to bf16: optim can tolerate it and it saves memory: both in the model and the activations
         # self.transformer.wte.to(dtype=torch.bfloat16)
 
-    def init_weights(self):
+    def init_weights(self, constraint_type=None, radius_scale=None, qkv_split=False):
         self.apply(self._init_weights)
-        # if self.config.init == 'normal':
-        #     # zero out classifier weights
-        #     # torch.nn.init.zeros_(self.lm_head.weight)
-        #     # zero out c_proj weights in all blocks
-        #     # for block in self.transformer.h:
-        #     #     torch.nn.init.zeros_(block.mlp.c_proj.weight)
-        #     #     torch.nn.init.zeros_(block.attn.c_proj.weight)
-        # elif self.config.init == 'stiefel':
-        #     self.apply(self._orthogonal_init_weights)
-        #     assert self.lm_head.weight.data.size(0) > self.lm_head.weight.data.size(1), "lm_head must have shape (vocab_size, n_embd) with vocab_size > n_embd for orthogonal init"
-        #     assert self.transformer.wte.weight.data.size(0) > self.transformer.wte.weight.data.size(1), "wte must have shape (vocab_size, n_embd) with vocab_size > n_embd for orthogonal init"
-        #     with torch.no_grad():
-        #         emb_scale = math.sqrt(self.transformer.wte.weight.size(1))
-        #         self.transformer.wte.weight.copy_(emb_scale * F.normalize(self.transformer.wte.weight, p=2, dim=1)) # Normalize embedding weights through the d_dim
-        # else:
-        #     raise NotImplementedError(f"Initialization method {self.config.init} not implemented")
+
+        # Apply constraint-based retraction if constraint_type is specified
+        if constraint_type is not None:
+            if radius_scale is None:
+                radius_scale = 2.0  # default value
+            for name, module in self.named_modules():
+                if 'lm_head' not in name:
+                    self._init_weights_constraint_retraction(module, name, constraint_type, radius_scale, qkv_split)
+
         # init the rotary embeddings
         head_dim = self.config.n_embd // self.config.n_head
         cos, sin = self._precompute_rotary_embeddings(self.rotary_seq_len, head_dim)
@@ -211,7 +205,7 @@ class GPT(nn.Module):
         # elif isinstance(module, nn.Embedding):
             torch.nn.init.normal_(module.weight, mean=0.0, std=1.0)
     
-    def _orthogonal_init_weights(self, module):
+    def _init_weights_retraction(self, module):
         if isinstance(module, nn.Linear) and 'lm_head' not in module._get_name().lower():
         # if isinstance(module, nn.Linear):
             with torch.no_grad():
@@ -232,6 +226,106 @@ class GPT(nn.Module):
         #     self.wte.weight.copy_(F.normalize(self.wte.weight, p=2, dim=1))
         # else:
         #     raise NotImplementedError(f"Initialization not implemented for {module.__class__.__name__}")
+
+    def _power_iteration_batched(self, W, steps=20):
+        """Compute largest singular value using power iteration. Supports 2D and 3D tensors."""
+        is_3d = W.ndim == 3
+        if not is_3d:
+            W = W.unsqueeze(0)
+
+        b, m, n = W.shape
+        v = torch.randn(b, n, 1, device=W.device, dtype=W.dtype)
+        v = v / (v.norm(dim=1, keepdim=True) + 1e-8)
+
+        for _ in range(steps):
+            u = torch.bmm(W, v)
+            u = u / (u.norm(dim=1, keepdim=True) + 1e-8)
+            v = torch.bmm(W.transpose(1, 2), u)
+            v = v / (v.norm(dim=1, keepdim=True) + 1e-8)
+
+        sigma = torch.bmm(torch.bmm(u.transpose(1, 2), W), v).squeeze(-1).squeeze(-1)
+
+        if not is_3d:
+            sigma = sigma.squeeze(0)
+        return sigma
+
+    def _init_weights_constraint_retraction(self, module, name, constraint_type, radius_scale, qkv_split=False):
+        """Apply retraction to satisfy the specified constraint.
+
+        Args:
+            module: The module to apply retraction to
+            name: The name of the module (used to identify Q/K/V layers)
+            constraint_type: One of 'spectral', 'frobenius', 'output_oblique', 'input_oblique'
+            radius_scale: Scale factor c for the radius R
+            qkv_split: If True, apply constraint per-head for Q/K/V layers
+
+        Constraint targets:
+            - spectral: spectral norm = R = c * sqrt(d_out / d_in)
+            - frobenius: Frobenius norm = R = c * sqrt(d_out)
+            - output_oblique: each row L2 norm = R = c * sqrt(d_in)
+            - input_oblique: each column L2 norm = R = c * sqrt(d_out)
+        """
+        if not isinstance(module, nn.Linear):
+            return
+
+        with torch.no_grad():
+            weight = module.weight.data
+            c = radius_scale
+
+            # === QKV Split Logic ===
+            is_reshaped = False
+            if qkv_split:
+                if 'c_q' in name:
+                    weight_view = rearrange(weight, '(h d) n -> h d n', h=self.config.n_head)
+                    is_reshaped = True
+                elif 'c_k' in name or 'c_v' in name:
+                    weight_view = rearrange(weight, '(h d) n -> h d n', h=self.config.n_kv_head)
+                    is_reshaped = True
+                else:
+                    weight_view = weight
+            else:
+                weight_view = weight
+
+            # === Apply constraint retraction ===
+            if is_reshaped:
+                # 3D tensor: (n_heads, head_dim, n_embd)
+                d_out, d_in = weight_view.shape[-2], weight_view.shape[-1]
+            else:
+                d_out, d_in = weight_view.shape
+
+            if constraint_type == 'spectral':
+                # Retract to spectral norm = R = c * sqrt(d_out / d_in)
+                R = c * math.sqrt(d_out / d_in)
+                sigma = self._power_iteration_batched(weight_view, steps=20)
+                if is_reshaped:
+                    weight_view.mul_(R / (sigma.view(-1, 1, 1) + 1e-8))
+                else:
+                    weight_view.mul_(R / (sigma + 1e-8))
+
+            elif constraint_type == 'frobenius':
+                # Retract to Frobenius norm = R = c * sqrt(d_out)
+                R = c * math.sqrt(d_out)
+                if is_reshaped:
+                    fro_norm = weight_view.norm(p='fro', dim=(-2, -1), keepdim=True)
+                else:
+                    fro_norm = weight_view.norm(p='fro')
+                weight_view.mul_(R / (fro_norm + 1e-8))
+
+            elif constraint_type == 'output_oblique':
+                # Each row (output neuron) has L2 norm = R = c * sqrt(d_in)
+                R = c * math.sqrt(d_in)
+                row_norms = weight_view.norm(p=2, dim=-1, keepdim=True)
+                weight_view.mul_(R / (row_norms + 1e-8))
+
+            elif constraint_type == 'input_oblique':
+                # Each column (input neuron) has L2 norm = R = c * sqrt(d_out)
+                R = c * math.sqrt(d_out)
+                col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
+                weight_view.mul_(R / (col_norms + 1e-8))
+
+            # === Copy back if reshaped ===
+            if is_reshaped:
+                weight.copy_(rearrange(weight_view, 'h d n -> (h d) n'))
 
 
     # TODO: bump base theta more, e.g. 100K is more common more recently

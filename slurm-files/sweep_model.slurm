@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=ProjectedMuon_lr_sweep
+#SBATCH --job-name=RetractionMuon_lr_sweep
 #SBATCH --time=00:30:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
@@ -19,7 +19,7 @@
 # Note: Dataset path should be manually set in the sweep config YAML file
 
 # Parse environment variables with defaults
-SWEEP_CONFIG=${SWEEP_CONFIG:-/u/kan1/Manifold_Muon/config/wandb-sweep/sweep-muon_warmup.yaml}
+SWEEP_CONFIG=${SWEEP_CONFIG:-/u/kan1/Manifold_Muon/config/wandb-sweep/sweep-RetractionMuon.yaml}
 SWEEP_TIMES=${SWEEP_TIMES:-3}
 
 # Load system modules
@@ -74,7 +74,7 @@ with open(sweep_config_path, 'r') as f:
     sweep_cfg = yaml.safe_load(f)
 
 # Extract project name from sweep config
-project_name = sweep_cfg.get('project', 'NanoChat|Token2.5B|Tuned')
+project_name = sweep_cfg.get('project', 'NanoChat|Token2.5B|Tuned|bf16')
 entity_name = 'ParameterEfficient_Landing'
 
 print(f'Creating WandB sweep...')

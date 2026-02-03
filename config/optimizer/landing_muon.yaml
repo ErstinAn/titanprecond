@@ -1,8 +1,0 @@
-optimizer_name: "landing_muon"
-learning_rate: 0.01
-weight_decay: 0.0
-beta1: 0.9
-retraction: "msign"  # "landing" or "msign"
-landing_lambda: 65.0
-use_rgrad: false
-skip_qk: true

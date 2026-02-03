@@ -122,7 +122,11 @@ def main(cfg: DictConfig):
     # Load the model and DDP model
     warnings.filterwarnings("ignore")
     model = get_LLM_network(cfg.model).to(device)
-    model.init_weights()
+    # Get constraint parameters from optimizer config (if specified)
+    constraint_type = getattr(cfg.optimizer, 'constraint_type', None)
+    radius_scale = getattr(cfg.optimizer, 'radius_scale', None)
+    qkv_split = getattr(cfg.optimizer, 'qkv_split', False)
+    model.init_weights(constraint_type=constraint_type, radius_scale=radius_scale, qkv_split=qkv_split)
     # if rank == 0:
     #     print_paramwise_parameters(model)
     #     pdb.set_trace()
