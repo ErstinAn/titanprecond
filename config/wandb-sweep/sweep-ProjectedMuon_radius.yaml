@@ -18,7 +18,7 @@ command:
   - 'optimizer=ProjectedMuon'
   - 'train.train_steps=2400'
   - 'train.batch_size=32'
-  - 'train.wandb_project="NanoChat|Token2.5B|Tuned|bf16"'
+  - 'train.wandb_project="SwiGLUNanoChat|Token2.5B|Tuned|bf16"' 
   - 'dataset.dataset_path="/home/jasonjx/modded_nanogpt/data"'
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' 
@@ -26,11 +26,10 @@ command:
   - 'train.use_bf16=True'
   - 'train.monitor_interval=200'
   - 'model.normalize_layer=True'
-  - 'model.init=normal'
   - 'train.warmup_steps=240'
   - 'train.warmup_factor=1e-3'
   - 'train.min_lr=1e-6'
-  - 'optimizer.qk_split=True'
+  - 'optimizer.qkv_split=True'
   - ${args_no_hyphens}
 
 # —————————————————— This is the hyperparams for tuning ——————————————————
@@ -41,11 +40,13 @@ metric:
 
 parameters:
   optimizer.constraint_type:
-    values: ['spectral', 'frobenius', 'oblique']
+    values: ['kaiyue_frobenius', 'spectral_frobenius']
   optimizer.learning_rate:
     # values: [5e-4, 7e-4]
-    values: [7e-3, 1e-2, 3e-2, 5e-2]
+    values: [1e-2, 3e-2]
+  optimizer.radius_scale:
+    values: [0.1, 0.5, 1.0, 5.0]
 
-name: ProjectedMuon_lrANDctype_sweep
-project: NanoChat|Token2.5B|Tuned|bf16
+name: ProjectedMuon_lr|ctype|radius_sweep
+project: SwiGLUNanoChat|Token2.5B|Tuned|bf16
 # project: NanoChat|Token2.5B|Tuned|bf16

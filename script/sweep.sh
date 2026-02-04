@@ -12,11 +12,11 @@
 
 # Set environment variables
 export cuda_devices="2,5,6,7"
-export wandb_project="NanoChat|Token2.5B|Tuned|bf16"
+export wandb_project="SwiGLUNanoChat|Token2.5B|Tuned|bf16"
 export dataset_path="/home/jasonjx/modded_nanogpt/data"
 export dataset="openwebtext"
 export model="gpt2"
-export sweep_config="/home/jasonjx/Manifold_Muon/config/wandb-sweep/sweep-RetractionMuon_lr.yaml"
+export sweep_config="/home/jasonjx/Manifold_Muon/config/wandb-sweep/sweep-ProjectedMuon_radius.yaml"
 export sweep_count=16
 
 # Count number of GPUs
@@ -72,7 +72,7 @@ with open(sweep_config_path, 'r') as f:
     sweep_cfg = yaml.safe_load(f)
 
 # Extract project name from sweep config
-project_name = sweep_cfg.get('project', 'NanoChat|Token2.5B|Tuned')
+project_name = sweep_cfg.get('project', 'SwiGLUNanoChat|Token2.5B|Tuned|bf16')
 entity_name = 'ParameterEfficient_Landing'
 
 print(f'Creating WandB sweep...')

@@ -153,6 +153,7 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
                 lr = cfg.optimizer.learning_rate,
                 momentum=cfg.optimizer.beta1,
                 weight_decay=cfg.optimizer.weight_decay,
+                nesterov=False,
             )
         else:
             module = import_module(f'optimizers.{cfg.optimizer.optimizer_name}')

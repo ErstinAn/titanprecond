@@ -99,10 +99,12 @@ class ProjectedMuon(torch.optim.Optimizer):
                     grad = rearrange(p.grad, '(h d) n -> h d n', h=self.n_head)
                     weight_view = rearrange(p.data, '(h d) n -> h d n', h=self.n_head)
                     is_reshaped = True
+                    reshape_heads = self.n_head
                 elif any(kvname in group['name'] for kvname in self.kv_names) and p.ndim >= 2:
                     grad = rearrange(p.grad, '(h d) n -> h d n', h=self.n_kv_head)
                     weight_view = rearrange(p.data, '(h d) n -> h d n', h=self.n_kv_head)
                     is_reshaped = True
+                    reshape_heads = self.n_kv_head
                 else:
                     grad = p.grad
                     weight_view = p.data
@@ -113,7 +115,7 @@ class ProjectedMuon(torch.optim.Optimizer):
                     state['momentum_buffer'] = torch.zeros_like(grad)
                     state['step'] = 0
                     if self.log_update:
-                        state['update'] = torch.zeros_like(grad)
+                        state['update'] = torch.zeros_like(p.grad)
                     if ctype == 'spectral':
                         b, m, _ = (weight_view.shape if weight_view.ndim == 3 else (1, *weight_view.shape))
                         state['u'] = torch.randn(b, m, 1, device=p.device, dtype=p.dtype)
@@ -144,17 +146,17 @@ class ProjectedMuon(torch.optim.Optimizer):
                     alpha = torch.matmul(u.transpose(-2, -1), Ov)
                     projection_term = torch.matmul(alpha * u, v.transpose(-2, -1))
 
-                elif ctype == 'frobenius':
+                elif 'frobenius' in ctype:
                     dim_reduce = (-2, -1) if weight_view.ndim == 3 else None
                     w_norm = weight_view.norm(p='fro', dim=dim_reduce, keepdim=True)
-                    R = c * math.sqrt(d_out)
-
-                    W_dir = weight_view / (w_norm + 1e-8)
+                    R = c * math.sqrt(d_out) if ctype == 'kaiyue_frobenius' else (c * d_out) / (math.sqrt(d_out) + math.sqrt(d_in))
+                    W_dir = weight_view / (w_norm ** 2 + 1e-8)
                     if weight_view.ndim == 3:
                         alpha = (O * W_dir).sum(dim=(-2, -1), keepdim=True)
                     else:
                         alpha = (O * W_dir).sum()
                     projection_term = alpha * W_dir
+                
 
                 elif ctype == 'output_oblique':
                     # Row normalization: each output neuron has norm R = c * sqrt(d_in)
@@ -185,7 +187,7 @@ class ProjectedMuon(torch.optim.Optimizer):
                 elif ctype == 'frobenius':
                     dim_reduce = (-2, -1) if update_direction.ndim == 3 else None
                     norm_update = update_direction.norm(p='fro', dim=dim_reduce, keepdim=True)
-                    update_scale = math.sqrt(d_in) / (norm_update + 1e-8)
+                    update_scale = R / (norm_update + 1e-8)
                     update_direction.mul_(update_scale)
 
                 elif ctype == 'output_oblique':
@@ -198,22 +200,24 @@ class ProjectedMuon(torch.optim.Optimizer):
 
                 # === 5. Update ===
                 state['step'] += 1
-                scale = c * math.sqrt(d_out / d_in)
 
                 if group['weight_decay'] > 0:
                     weight_view.mul_(1 - lr * group['weight_decay'])
 
                 # Store update direction for monitoring (including scale)
                 if self.log_update:
-                    state['update'].copy_(update_direction)
+                    if is_reshaped:
+                        state['update'].copy_(rearrange(update_direction, 'h d n -> (h d) n', h=reshape_heads))
+                    else:
+                        state['update'].copy_(update_direction)
 
-                weight_view.add_(update_direction, alpha=-lr * scale)
+                weight_view.add_(update_direction, alpha=-lr)
 
                 # === 6. Retraction ===
                 if use_retraction:
                     if ctype == 'spectral':
                         _, _, current_val = power_iteration_warm_start(weight_view, state['u'], steps=2)
-                    elif ctype == 'frobenius':
+                    elif 'frobenius' in ctype:
                         dim_reduce = (-2, -1) if weight_view.ndim == 3 else None
                         current_val = weight_view.norm(p='fro', dim=dim_reduce, keepdim=True)
                     elif ctype == 'output_oblique':
@@ -221,12 +225,6 @@ class ProjectedMuon(torch.optim.Optimizer):
 
                     elif ctype == 'input_oblique':
                         current_val = weight_view.norm(p=2, dim=-2, keepdim=True)
-
-                    # Safety check: skip retraction if weight is near-zero
-                    min_norm = 1e-4
-                    current_val_scalar = current_val.abs().min().item() if current_val.numel() > 1 else current_val.item()
-                    if current_val_scalar < min_norm:
-                        continue
 
                     scale_factor = R / (current_val + 1e-8)
                     weight_view.mul_(scale_factor)

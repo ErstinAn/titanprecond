@@ -33,7 +33,7 @@ class TrainingMonitor:
             name: Name identifier for the tensor
 
         Returns:
-            Dictionary containing nuclear norm, spectral norm, and effective rank
+            Dictionary containing several norm and rank metrics
         """
         if tensor.ndim != 2:
             return {}
@@ -55,8 +55,6 @@ class TrainingMonitor:
                 print(f"Warning: Invalid SVD results for {name}, skipping")
                 return {}
 
-            # Nuclear norm (sum of singular values)
-            nuclear_norm = torch.sum(S).item()
 
             # Spectral norm (largest singular value)
             spectral_norm = S[0].item() if len(S) > 0 else 0.0
@@ -67,8 +65,11 @@ class TrainingMonitor:
             # output-wise max norm
             output_max_norm = torch.max(torch.norm(tensor_cpu, dim=-1, p=2)).item()
 
-            # sign norm
-            sign_norm = torch.max(torch.abs(S)).item()
+            # input-wise max norm
+            input_max_norm = torch.max(torch.norm(tensor_cpu, dim=-2, p=2)).item()
+
+            # abs max norm
+            abs_max = torch.max(torch.abs(S)).item()
 
             # Effective rank (based on entropy of normalized singular values)
             S_sum = torch.sum(S).item()
@@ -85,16 +86,86 @@ class TrainingMonitor:
                     effective_rank = 0.0
 
             return {
-                f"{name}_Nuclear": nuclear_norm,
+                f"{name}_input_norm": input_max_norm,
                 f"{name}_Spectral": spectral_norm,
                 f"{name}_Frobenius": frobenius_norm,
                 f"{name}_output_max": output_max_norm,
-                f"{name}_Sign": sign_norm,
+                f"{name}_abs_max": abs_max,
                 f"{name}_Erank": effective_rank
             }
 
         except Exception as e:
             print(f"Warning: SVD computation failed for {name}: {e}")
+            return {}
+
+    def compute_activation_metrics(self, tensor: torch.Tensor, name: str = "") -> Dict[str, float]:
+        """
+        Compute SVD-based metrics for activation tensors.
+        Uses Nuclear norm instead of input_norm (compared to compute_svd_metrics).
+
+        Args:
+            tensor: 2D tensor to analyze
+            name: Name identifier for the tensor
+
+        Returns:
+            Dictionary containing: Nuclear, Spectral, Frobenius, output_max, abs_max, Erank
+        """
+        if tensor.ndim != 2:
+            return {}
+
+        tensor_cpu = tensor.detach().cpu().float()
+
+        try:
+            if torch.isnan(tensor_cpu).any() or torch.isinf(tensor_cpu).any():
+                print(f"Warning: NaN/Inf detected in tensor {name}, skipping computation")
+                return {}
+
+            S = torch.linalg.svdvals(tensor_cpu)
+
+            if torch.isnan(S).any() or torch.isinf(S).any() or len(S) == 0:
+                print(f"Warning: Invalid SVD results for {name}, skipping")
+                return {}
+
+            # Nuclear norm (sum of singular values)
+            nuclear_norm = torch.sum(S).item()
+
+            # Spectral norm (largest singular value)
+            spectral_norm = S[0].item() if len(S) > 0 else 0.0
+
+            # Frobenius norm
+            frobenius_norm = torch.norm(tensor_cpu, p='fro').item()
+
+            # output-wise max norm
+            output_max_norm = torch.max(torch.norm(tensor_cpu, dim=-1, p=2)).item()
+
+            # abs max (maximum absolute value of tensor elements)
+            abs_max = torch.max(torch.abs(tensor_cpu)).item()
+
+            # Effective rank
+            S_sum = nuclear_norm
+            if S_sum < 1e-12:
+                effective_rank = 0.0
+            else:
+                S_normalized = S / S_sum
+                S_normalized = S_normalized[S_normalized > 1e-12]
+                if len(S_normalized) > 0:
+                    log_S = torch.log(S_normalized + 1e-15)
+                    entropy = -torch.sum(S_normalized * log_S).item()
+                    effective_rank = math.exp(entropy)
+                else:
+                    effective_rank = 0.0
+
+            return {
+                f"{name}_Nuclear": nuclear_norm,
+                f"{name}_Spectral": spectral_norm,
+                f"{name}_Frobenius": frobenius_norm,
+                f"{name}_output_max": output_max_norm,
+                f"{name}_abs_max": abs_max,
+                f"{name}_Erank": effective_rank
+            }
+
+        except Exception as e:
+            print(f"Warning: Activation metrics computation failed for {name}: {e}")
             return {}
 
     def monitor_model_parameters(self, model: nn.Module) -> Dict[str, Dict[str, float]]:
@@ -307,8 +378,8 @@ class TrainingMonitor:
 
         for name, output in self.activation_outputs.items():
             if output.ndim == 2:
-                # Compute rank metrics for activation outputs
-                activation_svd = self.compute_svd_metrics(output, f"activation_{name}")
+                # Compute rank metrics for activation outputs (using Nuclear norm instead of input_norm)
+                activation_svd = self.compute_activation_metrics(output, f"activation_{name}")
                 activation_metrics.update(activation_svd)
 
         # Clear stored activations to save memory
@@ -316,90 +387,24 @@ class TrainingMonitor:
 
         return activation_metrics
 
-    def compute_swiglu_metrics(self, tensor: torch.Tensor, name: str, near_zero_threshold: float = 1e-5) -> Dict[str, float]:
-        """
-        Compute 6 metrics for SwiGLU activation values.
-
-        Args:
-            tensor: Activation tensor (B, T, D) or (N, D)
-            name: Name identifier for the tensor
-            near_zero_threshold: Threshold for near-zero ratio calculation
-
-        Returns:
-            Dictionary containing RMS, AbsMax, Kurtosis, NearZeroRatio, StableRank, TokenCosSim
-        """
-        tensor = tensor.detach().float()
-
-        # Ensure 2D: (num_tokens, hidden_dim)
-        if tensor.ndim == 3:
-            B, T, D = tensor.shape
-            tensor_2d = tensor.view(B * T, D)
-        else:
-            tensor_2d = tensor
-
-        N, D = tensor_2d.shape
-
-        try:
-            # 1. RMS
-            rms = torch.sqrt((tensor_2d ** 2).mean()).item()
-
-            # 2. AbsMax
-            abs_max = tensor_2d.abs().max().item()
-
-            # 3. Kurtosis
-            tensor_flat = tensor_2d.view(-1)
-            mean = tensor_flat.mean()
-            std = tensor_flat.std()
-            if std > 1e-8:
-                normalized = (tensor_flat - mean) / std
-                kurtosis = (normalized ** 4).mean().item() - 3.0
-            else:
-                kurtosis = 0.0
-
-            # 4. Near-zero ratio (threshold=1e-5)
-            near_zero_ratio = (tensor_flat.abs() < near_zero_threshold).float().mean().item()
-
-            # 5. Stable Rank = ||X||_F^2 / ||X||_2^2
-            fro_norm_sq = (tensor_2d ** 2).sum().item()
-            try:
-                spectral_norm = torch.linalg.svdvals(tensor_2d.cpu())[0].item()
-                stable_rank = fro_norm_sq / (spectral_norm ** 2 + 1e-8)
-            except:
-                stable_rank = 0.0
-
-            # 6. Token Cosine Similarity
-            if N > 1 and N <= 10000:  # Limit computation
-                token_norms = tensor_2d.norm(dim=1, keepdim=True) + 1e-8
-                normalized_tokens = tensor_2d / token_norms
-                cos_sim_matrix = torch.mm(normalized_tokens, normalized_tokens.t())
-                total_sim = cos_sim_matrix.sum().item() - N
-                token_cos_sim = total_sim / (N * (N - 1))
-            else:
-                token_cos_sim = 0.0
-
-            return {
-                f"{name}_RMS": rms,
-                f"{name}_AbsMax": abs_max,
-                f"{name}_Kurtosis": kurtosis,
-                f"{name}_NearZeroRatio": near_zero_ratio,
-                f"{name}_StableRank": stable_rank,
-                f"{name}_TokenCosSim": token_cos_sim,
-            }
-
-        except Exception as e:
-            print(f"Warning: SwiGLU metrics computation failed for {name}: {e}")
-            return {}
-
     def monitor_swiglu_activations(self) -> Dict[str, float]:
         """
-        Monitor all layers' SwiGLU activation values.
+        Monitor all layers' SwiGLU activation values using activation metrics.
 
         Returns:
-            Dictionary with SwiGLU activation metrics
+            Dictionary with SwiGLU activation metrics (Nuclear, Spectral, Frobenius, output_max, abs_max, Erank)
         """
         metrics = {}
         for name, tensor in self.swiglu_outputs.items():
-            stats = self.compute_swiglu_metrics(tensor, f"swiglu_{name}")
+            # Reshape (B, T, D) to 2D (B*T, D) for SVD computation
+            if tensor.ndim == 3:
+                B, T, D = tensor.shape
+                tensor_2d = tensor.view(B * T, D)
+            else:
+                tensor_2d = tensor
+
+            # Use compute_activation_metrics (Nuclear norm instead of input_norm)
+            stats = self.compute_activation_metrics(tensor_2d, f"swiglu_{name}")
             metrics.update(stats)
         self.swiglu_outputs.clear()
         return metrics

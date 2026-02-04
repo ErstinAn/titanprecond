@@ -119,14 +119,15 @@ class MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         # SwiGLU: uses two projections to hidden dimension, one for gate and one for values
-        hidden_dim = 4 * config.n_embd
+        hidden_dim = round((8 * config.n_embd) / 3)  # SwiGLU hidden dim
         self.c_fc = nn.Linear(config.n_embd, hidden_dim, bias=False)  # gate projection
         self.c_fc2 = nn.Linear(config.n_embd, hidden_dim, bias=False)  # up projection
         self.c_Mproj = nn.Linear(hidden_dim, config.n_embd, bias=False)  # down projection
+        self.silu = nn.SiLU()  # SiLU activation as module for hook registration
 
     def forward(self, x):
         # SwiGLU: SiLU(gate) * up
-        gate = F.silu(self.c_fc(x))  # apply SiLU (Swish) activation to gate
+        gate = self.silu(self.c_fc(x))  # apply SiLU (Swish) activation to gate
         up = self.c_fc2(x)  # no activation on up projection
         x = gate * up  # element-wise multiplication (gating mechanism)
         x = self.c_Mproj(x)  # project back down to model dimension
@@ -197,7 +198,7 @@ class GPT(nn.Module):
             # https://arxiv.org/pdf/2310.17813
             fan_out = module.weight.size(0)
             fan_in = module.weight.size(1)
-            std = 1.0 / math.sqrt(fan_in) * min(1.0, math.sqrt(fan_out / fan_in))
+            std = math.sqrt(fan_out / fan_in)
             torch.nn.init.normal_(module.weight, mean=0.0, std=std)
             if module.bias is not None:
                 torch.nn.init.zeros_(module.bias)
@@ -302,7 +303,7 @@ class GPT(nn.Module):
                 else:
                     weight_view.mul_(R / (sigma + 1e-8))
 
-            elif constraint_type == 'frobenius':
+            elif constraint_type == 'kaiyue_frobenius':
                 # Retract to Frobenius norm = R = c * sqrt(d_out)
                 R = c * math.sqrt(d_out)
                 if is_reshaped:
@@ -310,7 +311,15 @@ class GPT(nn.Module):
                 else:
                     fro_norm = weight_view.norm(p='fro')
                 weight_view.mul_(R / (fro_norm + 1e-8))
-
+            
+            elif constraint_type == 'spectral_frobenius':
+                # Retract to Frobenius norm = R = c * d_out / (sqrt(d_out) + sqrt(d_in))
+                R = (c * d_out) / (math.sqrt(d_out) + math.sqrt(d_in))
+                if is_reshaped:
+                    fro_norm = weight_view.norm(p='fro', dim=(-2, -1), keepdim=True)
+                else:
+                    fro_norm = weight_view.norm(p='fro')
+                weight_view.mul_(R / (fro_norm + 1e-8))
             elif constraint_type == 'output_oblique':
                 # Each row (output neuron) has L2 norm = R = c * sqrt(d_in)
                 R = c * math.sqrt(d_in)

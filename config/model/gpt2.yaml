@@ -2,8 +2,7 @@ model_name: 'GPT2'
 n_kv_head: 3
 n_layers: 12
 n_head: 6
-block_size: 512
+block_size: 1024
 n_embd: 768
 normalize_layer: True
-init: 'normal'  # 'normal', 'stiefel'
 vocab_size: ${dataset.vocab_size}
