@@ -1,13 +1,13 @@
 #!/bin/bash
-#SBATCH --job-name=RetractionMuon_lr_sweep
-#SBATCH --time=00:30:00
+#SBATCH --job-name=Muon_lr_sweep
+#SBATCH --time=8:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
 #SBATCH --exclusive
 #SBATCH --mem=200G
 #SBATCH --output='/u/kan1/Manifold_Muon/logs/slurm_outputs/%x_%j.out'
-#SBATCH --partition=ghx4-interactive
+#SBATCH --partition=ghx4
 #SBATCH --account=bfgo-dtai-gh
 #SBATCH --gpus-per-node=4
 #SBATCH --gpu-bind=verbose,closest
@@ -41,7 +41,7 @@ echo "SLURM_JOB_ID: $SLURM_JOB_ID"
 echo "CUDA_VISIBLE_DEVICES: $CUDA_VISIBLE_DEVICES"
 echo "MASTER_ADDR: $MASTER_ADDR"
 echo "MASTER_PORT: $MASTER_PORT"
-echo "Total GPUs: 8 (2 nodes × 4 GPUs)"
+echo "Total GPUs: 4 (1 node × 4 GPUs)"
 echo ""
 echo "Sweep Configuration:"
 echo "  Sweep Config: $SWEEP_CONFIG"
@@ -62,6 +62,9 @@ python << EOF
 import os
 import yaml  # Use PyYAML instead of OmegaConf to avoid resolving WandB variables like \${args_no_hyphens}
 import wandb
+
+# Login to WandB (required in no-tty SLURM batch environment)
+wandb.login(key='8617cedd3e7d7fb43dddae8a5012433c8ec64b05', relogin=True)
 
 # Get sweep config and sweep times from environment
 sweep_config_path = os.environ.get('SWEEP_CONFIG', '/u/kan1/Manifold_Muon/config/wandb-sweep/111.yaml')

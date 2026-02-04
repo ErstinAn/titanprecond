@@ -184,11 +184,10 @@ class ProjectedMuon(torch.optim.Optimizer):
                     sigma_update = power_iteration_random_init(update_direction, steps=10)
                     update_direction.div_(sigma_update + 1e-8)
 
-                elif ctype == 'frobenius':
+                elif 'frobenius' in ctype:
                     dim_reduce = (-2, -1) if update_direction.ndim == 3 else None
                     norm_update = update_direction.norm(p='fro', dim=dim_reduce, keepdim=True)
-                    update_scale = R / (norm_update + 1e-8)
-                    update_direction.mul_(update_scale)
+                    update_direction.div_(norm_update + 1e-8)
 
                 elif ctype == 'output_oblique':
                     row_norms_update = update_direction.norm(p=2, dim=-1, keepdim=True)
@@ -197,7 +196,8 @@ class ProjectedMuon(torch.optim.Optimizer):
                 elif ctype == 'input_oblique':
                     col_norms_update = update_direction.norm(p=2, dim=-2, keepdim=True)
                     update_direction.div_(col_norms_update + 1e-8)
-
+                else:
+                    raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spectral', 'frobenius', 'output_oblique', or 'input_oblique'.")
                 # === 5. Update ===
                 state['step'] += 1
 
@@ -211,7 +211,7 @@ class ProjectedMuon(torch.optim.Optimizer):
                     else:
                         state['update'].copy_(update_direction)
 
-                weight_view.add_(update_direction, alpha=-lr)
+                weight_view.add_(update_direction, alpha=-lr * R)
 
                 # === 6. Retraction ===
                 if use_retraction:

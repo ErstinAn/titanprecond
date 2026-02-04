@@ -1,6 +1,6 @@
 optimizer_name: "muon"
-learning_rate: 0.01
+learning_rate: 0.03
 weight_decay: 0.1
 beta1: 0.9
-nesterov: true
+nesterov: false
 qk_split: false

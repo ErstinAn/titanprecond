@@ -29,7 +29,7 @@ class muon(torch.optim.Optimizer):
     """
     def __init__(self, params, names, cfg):
         defaults = dict(lr=cfg.optimizer.learning_rate, weight_decay=cfg.optimizer.weight_decay,
-        momentum=cfg.optimizer.beta1, beta2=cfg.optimizer.beta2, damping=cfg.optimizer.damping, nesterov=cfg.optimizer.nesterov)
+        momentum=cfg.optimizer.beta1, nesterov=cfg.optimizer.nesterov)
         optim_groups = []
         for name, param in zip(names, params):
             state = {

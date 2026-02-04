@@ -1,13 +1,13 @@
 optimizer_name: "RetractionMuon"
-learning_rate: 0.01
+learning_rate: 0.03
 weight_decay: 0.0
 beta1: 0.9
-nesterov: true
+nesterov: false
 
 # RetractionMuon-specific hyperparameters
-constraint_type: "spectral"  # Options: "spectral", "frobenius", "output_oblique", "input_oblique"
-radius_scale: 2.0            # Scale factor c for target radius R
+constraint_type: "kaiyue_frobenius"  # Options: "spectral", "frobenius", "output_oblique", "input_oblique"
+radius_scale: 1.0            # Scale factor c for target radius R
 use_retraction: true         # Whether to apply manifold retraction after update
 
 # QK split for separate head treatment (GQA support)
-qk_split: true
+qkv_split: true

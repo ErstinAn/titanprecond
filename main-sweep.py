@@ -49,6 +49,8 @@ def main(cfg: DictConfig):
         device = torch.device(cfg.train.device)
 
     if rank == 0:
+        # Login to WandB (required in no-tty SLURM batch environment)
+        wandb.login(key='8617cedd3e7d7fb43dddae8a5012433c8ec64b05', relogin=True)
         timestamp = datetime.datetime.now().strftime("%m%d_%H%M")
 
         # Set WandB directory to logs/wandb (relative path for portability)

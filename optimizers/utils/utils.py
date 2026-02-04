@@ -148,13 +148,19 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
                 eps=cfg.optimizer.damping,
             )
         elif cfg.optimizer.optimizer_name == 'muon':
-            optimizer = torch.optim.Muon(
-                matrix_params,
-                lr = cfg.optimizer.learning_rate,
-                momentum=cfg.optimizer.beta1,
-                weight_decay=cfg.optimizer.weight_decay,
-                nesterov=False,
-            )
+            try:
+                optimizer = torch.optim.Muon(
+                    matrix_params,
+                    lr = cfg.optimizer.learning_rate,
+                    momentum=cfg.optimizer.beta1,
+                    weight_decay=cfg.optimizer.weight_decay,
+                    nesterov=False,
+                )
+            except:
+                module = import_module(f'optimizers.muon')
+                optimizer_class = getattr(module, 'muon')
+                optimizer = optimizer_class(matrix_params, matrix_names, cfg)
+
         else:
             module = import_module(f'optimizers.{cfg.optimizer.optimizer_name}')
             optimizer_class = getattr(module, cfg.optimizer.optimizer_name)

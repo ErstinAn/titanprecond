@@ -40,6 +40,28 @@ def power_iteration_warm_start(W, u_init, steps=1):
         u, v, sigma = u.squeeze(0), v.squeeze(0), sigma.squeeze(0).squeeze(-1).squeeze(-1)
     return u, v, sigma
 
+def power_iteration_random_init(W, steps=10):
+    """
+    针对 Update Direction 使用：随机初始化并多步迭代
+    """
+    is_3d = W.ndim == 3
+    if not is_3d: W = W.unsqueeze(0)
+    b, m, n = W.shape
+
+    u = torch.randn(b, m, 1, device=W.device, dtype=W.dtype)
+    u = u / (u.norm(dim=1, keepdim=True) + 1e-8)
+
+    v = None
+    for _ in range(steps):
+        v = torch.bmm(W.transpose(1, 2), u)
+        v = v / (v.norm(dim=1, keepdim=True) + 1e-8)
+        u = torch.bmm(W, v)
+        u = u / (u.norm(dim=1, keepdim=True) + 1e-8)
+
+    sigma = torch.bmm(torch.bmm(u.transpose(1, 2), W), v)
+    if not is_3d: sigma = sigma.squeeze(0).squeeze(-1).squeeze(-1)
+    return sigma
+
 
 class RetractionMuon(torch.optim.Optimizer):
     """
@@ -99,8 +121,8 @@ class RetractionMuon(torch.optim.Optimizer):
         super().__init__(optim_groups, defaults)
 
         # QK split configuration (for GQA support)
-        self.q_names = {"c_q"} if getattr(cfg.optimizer, 'qk_split', False) else {}
-        self.kv_names = {"c_k", "c_v"} if getattr(cfg.optimizer, 'qk_split', False) else {}
+        self.q_names = {"c_q"} if getattr(cfg.optimizer, 'qkv_split', False) else {}
+        self.kv_names = {"c_k", "c_v"} if getattr(cfg.optimizer, 'qkv_split', False) else {}
         self.n_head = cfg.model.n_head
         self.n_kv_head = cfg.model.n_kv_head
 
@@ -117,6 +139,7 @@ class RetractionMuon(torch.optim.Optimizer):
             c = group['radius_scale']
             use_retraction = group['use_retraction']
             ctype = group['constraint_type']
+            assert ctype in {'spectral', 'kaiyue_frobenius', 'spectral_frobenius', 'output_oblique', 'input_oblique'}, "Invalid constraint_type"
 
             for p in group['params']:
                 if p.grad is None:
@@ -140,6 +163,16 @@ class RetractionMuon(torch.optim.Optimizer):
                 else:
                     grad = p.grad
                     weight_view = p.data
+
+                # Get dimensions for radius calculation
+                # Use weight_view dimensions (which may be 3D for qk_split)
+                d_out, d_in = weight_view.shape[-2], weight_view.shape[-1]
+                if ctype == 'spectral':
+                    R = c * math.sqrt(d_out / d_in)
+                elif 'frobenius' in ctype:
+                    R = c * math.sqrt(d_out) if ctype == 'kaiyue_frobenius' else (c * d_out) / (math.sqrt(d_out) + math.sqrt(d_in))
+                elif 'oblique' in ctype:
+                    R = c * math.sqrt(d_in)
 
                 # === 2. Initialize State ===
                 state = self.state[p]
@@ -179,13 +212,29 @@ class RetractionMuon(torch.optim.Optimizer):
                     update = update.view(p.shape)
                 # Note: For qk_split case, keep update in 3D until weight update
 
-                # === 5. Scale Update (Muon scaling) ===
+                # === 5. Scale Update ===
                 state['step'] += 1
                 # Bias correction
-                update = update / (1 - momentum ** state['step'])
-                # Muon scaling factor
-                scale = 0.2 * math.sqrt(max(weight_view.size(-2), weight_view.size(-1)))
-                update = scale * update
+                # update = update / (1 - momentum ** state['step'])
+                # update normalization:
+                # scale = 0.2 * math.sqrt(max(weight_view.size(-2), weight_view.size(-1)))
+                # update = scale * update
+                if ctype == 'spectral':
+                    sigma_update = power_iteration_random_init(update, steps=10)
+                    update.div_(sigma_update + 1e-8)
+
+                elif 'frobenius' in ctype:
+                    dim_reduce = (-2, -1) if update.ndim == 3 else None
+                    norm_update = update.norm(p='fro', dim=dim_reduce, keepdim=True)
+                    update.div_(norm_update + 1e-8)
+
+                elif ctype == 'output_oblique':
+                    row_norms_update = update.norm(p=2, dim=-1, keepdim=True)
+                    update.div_(row_norms_update + 1e-8)
+
+                elif ctype == 'input_oblique':
+                    col_norms_update = update.norm(p=2, dim=-2, keepdim=True)
+                    update.div_(col_norms_update + 1e-8)
 
                 if self.log_update:
                     if is_reshaped:
@@ -198,17 +247,13 @@ class RetractionMuon(torch.optim.Optimizer):
                     p.mul_(1 - lr * group['weight_decay'])
 
                 # === 7. Apply Update ===
-                weight_view.add_(update, alpha=-lr)
+                weight_view.add_(update, alpha=-lr * R)
 
                 # === 8. Manifold Retraction ===
                 if use_retraction:
-                    # Get dimensions for radius calculation
-                    # Use weight_view dimensions (which may be 3D for qk_split)
-                    d_out, d_in = weight_view.shape[-2], weight_view.shape[-1]
 
                     if ctype == 'spectral':
                         # Spectral ball: constrain ||W||_2 = R
-                        R = c * math.sqrt(d_out / d_in)
 
                         # Power iteration with warm start
                         u_cached = state['u']
@@ -222,62 +267,35 @@ class RetractionMuon(torch.optim.Optimizer):
 
                         u, v, sigma = power_iteration_warm_start(weight_for_pi, u_cached, steps=2)
                         state['u'] = u
-
-                        # Safety check: skip retraction if sigma is near zero
-                        sigma_scalar = sigma.abs().min().item() if sigma.numel() > 1 else sigma.abs().item()
-                        if sigma_scalar < 1e-4:
-                            pass  # Skip retraction but continue to write-back
+                       
+                        scale_factor = R / (sigma + 1e-8)
+                        if weight_view.ndim == 2:
+                            weight_view.mul_(scale_factor.item())
                         else:
-                            scale_factor = R / (sigma + 1e-8)
-                            if weight_view.ndim == 2:
-                                weight_view.mul_(scale_factor.item())
-                            else:
-                                weight_view.mul_(scale_factor.view(-1, 1, 1))
+                            weight_view.mul_(scale_factor.view(-1, 1, 1))
 
-                    elif ctype == 'frobenius':
-                        # Frobenius ball: constrain ||W||_F = R
-                        R = c * math.sqrt(d_out)
+                    elif 'frobenius' in ctype:
 
                         if weight_view.ndim == 3:
                             current_norm = weight_view.norm(p='fro', dim=(-2, -1), keepdim=True)
                         else:
                             current_norm = weight_view.norm(p='fro')
 
-                        # Safety check
-                        norm_scalar = current_norm.abs().min().item() if current_norm.numel() > 1 else current_norm.abs().item()
-                        if norm_scalar < 1e-4:
-                            pass  # Skip retraction but continue to write-back
-                        else:
-                            scale_factor = R / (current_norm + 1e-8)
-                            weight_view.mul_(scale_factor)
+                        scale_factor = R / (current_norm + 1e-8)
+                        weight_view.mul_(scale_factor)
 
                     elif ctype == 'output_oblique':
-                        # Output oblique manifold: constrain each row ||w_i||_2 = R
-                        R = c * math.sqrt(d_in)
 
                         row_norms = weight_view.norm(p=2, dim=-1, keepdim=True)
 
-                        # Safety check
-                        min_norm = row_norms.abs().min().item()
-                        if min_norm < 1e-4:
-                            pass  # Skip retraction but continue to write-back
-                        else:
-                            scale_factor = R / (row_norms + 1e-8)
-                            weight_view.mul_(scale_factor)
+                        scale_factor = R / (row_norms + 1e-8)
+                        weight_view.mul_(scale_factor)
 
                     elif ctype == 'input_oblique':
-                        # Input oblique manifold: constrain each column ||w_j||_2 = R
-                        R = c * math.sqrt(d_out)
 
                         col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
-
-                        # Safety check
-                        min_norm = col_norms.abs().min().item()
-                        if min_norm < 1e-4:
-                            pass  # Skip retraction but continue to write-back
-                        else:
-                            scale_factor = R / (col_norms + 1e-8)
-                            weight_view.mul_(scale_factor)
+                        scale_factor = R / (col_norms + 1e-8)
+                        weight_view.mul_(scale_factor)
 
                     else:
                         raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spectral', 'frobenius', 'output_oblique', or 'input_oblique'.")
