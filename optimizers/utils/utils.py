@@ -145,7 +145,7 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
                 lr = cfg.optimizer.learning_rate,
                 betas=(cfg.optimizer.beta1, cfg.optimizer.beta2),
                 weight_decay=cfg.optimizer.weight_decay,
-                eps=cfg.optimizer.damping,
+                eps=cfg.optimizer.eps,
             )
         elif cfg.optimizer.optimizer_name == 'muon':
             try:

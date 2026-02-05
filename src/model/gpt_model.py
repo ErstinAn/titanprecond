@@ -186,6 +186,9 @@ class GPT(nn.Module):
             for name, module in self.named_modules():
                 if 'lm_head' not in name:
                     self._init_weights_constraint_retraction(module, name, constraint_type, radius_scale, qkv_split)
+            if constraint_type == "inf":
+                self.transformer.wte.weight.data.clamp_(-radius_scale, radius_scale)
+                self.lm_head.weight.data.clamp_(-radius_scale, radius_scale)
 
         # init the rotary embeddings
         head_dim = self.config.n_embd // self.config.n_head
@@ -205,28 +208,6 @@ class GPT(nn.Module):
         elif isinstance(module, nn.Embedding) or 'lm_head' in module._get_name().lower():
         # elif isinstance(module, nn.Embedding):
             torch.nn.init.normal_(module.weight, mean=0.0, std=1.0)
-    
-    def _init_weights_retraction(self, module):
-        if isinstance(module, nn.Linear) and 'lm_head' not in module._get_name().lower():
-        # if isinstance(module, nn.Linear):
-            with torch.no_grad():
-                weight = module.weight.data
-                scale = math.sqrt(weight.size(-2) / weight.size(-1))
-                if module.weight.size(0) >= module.weight.size(1):
-                    # tall matrix (m >= n)
-                    q, _ = torch.linalg.qr(weight.to(torch.float32), mode='reduced')
-                    module.weight.copy_(scale * q.to(module.weight.dtype))
-                else:
-                    # wide matrix (m < n)
-                    q, _ = torch.linalg.qr(weight.t().to(torch.float32), mode='reduced')
-                    module.weight.copy_(scale * q.t().to(module.weight.dtype))
-            if module.bias is not None:
-                torch.nn.init.zeros_(module.bias)
-        # elif isinstance(module, nn.Embedding) or 'lm_head' in module._get_name().lower():
-        #     self.lm_head.weight.copy_(F.normalize(self.lm_head.weight, p=2, dim=1))
-        #     self.wte.weight.copy_(F.normalize(self.wte.weight, p=2, dim=1))
-        # else:
-        #     raise NotImplementedError(f"Initialization not implemented for {module.__class__.__name__}")
 
     def _power_iteration_batched(self, W, steps=20):
         """Compute largest singular value using power iteration. Supports 2D and 3D tensors."""
@@ -331,6 +312,10 @@ class GPT(nn.Module):
                 R = c * math.sqrt(d_out)
                 col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
                 weight_view.mul_(R / (col_norms + 1e-8))
+            
+            elif constraint_type == 'inf':
+                R = c * 1.0 / math.sqrt(d_in) * min(1.0, math.sqrt(d_out / d_in))
+                weight_view.clamp_(-R, R)
 
             # === Copy back if reshaped ===
             if is_reshaped:

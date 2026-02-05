@@ -1,13 +1,13 @@
 #!/bin/bash
 #SBATCH --job-name=AdamW_lr_sweep
-#SBATCH --time=1:00:00
+#SBATCH --time=8:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
 #SBATCH --exclusive
 #SBATCH --mem=200G
 #SBATCH --output='/u/kan1/Manifold_Muon/logs/slurm_outputs/%x_%j.out'
-#SBATCH --partition=ghx4-interactive
+#SBATCH --partition=ghx4
 #SBATCH --account=bfgo-dtai-gh
 #SBATCH --gpus-per-node=4
 #SBATCH --gpu-bind=verbose,closest
@@ -78,7 +78,7 @@ with open(sweep_config_path, 'r') as f:
 
 # Extract project name from sweep config
 project_name = sweep_cfg.get('project', 'NanoChat|Token2.5B|Tuned|bf16')
-entity_name = 'ParameterEfficient_Landing'
+entity_name = sweep_cfg.get('entity', 'AdaShampoo')
 
 print(f'Creating WandB sweep...')
 print(f'  Project: {project_name}')

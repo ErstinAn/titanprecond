@@ -1,4 +1,4 @@
-optimizer_name: "ProjAdamW"
+optimizer_name: "RAdam"
 learning_rate: 0.001
 weight_decay: 0.1
 beta1: 0.9
@@ -6,3 +6,4 @@ beta2: 0.999
 eps: 1.0e-8
 constraint_type: inf # "inf" or "kaiyue_frobenius" or "spectral_frobenius"
 radius_scale: 2.0
+qkv_split: False

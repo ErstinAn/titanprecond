@@ -1,18 +1,18 @@
 import torch
 from config import *
+import math
 
-
-class ProjAdamW(torch.optim.Optimizer):
+class RAdam(torch.optim.Optimizer):
     """
-    AdamW - Adam with Decoupled Weight Decay
+    RAdam - Adam with Retraction
 
-    This implements the AdamW optimizer as described in:
-    "Decoupled Weight Decay Regularization" (Loshchilov & Hutter, 2019)
+    This implements the AdamW optimizer with weight retraction
 
     The key difference from standard Adam is that weight decay is applied
     directly to the parameters, not incorporated into the gradient:
-    - Adam:  g = g + wd * θ, then update with g
+    
     - AdamW: update with g, then θ = θ - lr * wd * θ
+    - RAdam: update with g, then θ = θ - lr * wd * θ, followed by retraction to a constraint set (θ = clamp(θ, -R, R) for infinity norm constraint)
 
     Arguments:
         lr: Learning rate (default: 0.001)
@@ -20,6 +20,7 @@ class ProjAdamW(torch.optim.Optimizer):
         beta2: Exponential decay rate for the second moment estimates (default: 0.999)
         eps: Small constant for numerical stability (default: 1e-8)
         weight_decay: Decoupled weight decay coefficient (default: 0.01)
+        R: Retraction radius for constraint (default: 1.0)
     """
     def __init__(self, params, names, cfg):
         defaults = dict(
@@ -43,16 +44,20 @@ class ProjAdamW(torch.optim.Optimizer):
     @torch.no_grad()
     def step(self, closure=None):
         for group in self.param_groups:
+            name = group['name']
             for p in group['params']:
                 if p.grad is None:
                     continue
-                d_out, d_in = p.shape[-2], p.shape[-1]
+                fan_out, fan_in = p.shape[-2], p.shape[-1]
                 if self.ctype == "inf":
-                    R = self.radius_scale
+                    if any(emb_name in name for emb_name in ["wte", "lm_head"]):
+                        R = self.radius_scale
+                    else:
+                        R = self.radius_scale  / math.sqrt(fan_in) * min(1.0, math.sqrt(fan_out / fan_in))
                 elif self.ctype == "kaiyue_frobenius":
-                    R = self.radius_scale * (d_out ** 0.5)
+                    R = self.radius_scale * (fan_out ** 0.5)
                 elif self.ctype == "spectral_frobenius":
-                    R = (self.radius_scale * d_out) / (math.sqrt(d_out) + math.sqrt(d_in))
+                    R = (self.radius_scale * fan_out) / (math.sqrt(fan_out) + math.sqrt(fan_in))
                 else:
                     raise NotImplementedError(f"Unknown constraint type: {self.ctype}")
                 grad = p.grad
@@ -100,5 +105,9 @@ class ProjAdamW(torch.optim.Optimizer):
 
                 # Apply the update: θ = θ - lr * update
                 p.add_(update, alpha=-lr)
+                if self.ctype == "inf":
+                    torch.clamp_(p, -R, R)
+                else:
+                    raise NotImplementedError(f"Retraction for constraint type {self.ctype} is not implemented yet.")
 
         return

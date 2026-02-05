@@ -21,7 +21,7 @@ command:
   - 'train.wandb_project="SwiGLUNanoChat|Token2.5B|Tuned|bf16"' #should be "SwiGLUNanoChat|Token2.5B|Tuned|bf16"
   - 'dataset.dataset_path="/projects/bfgo/data"' #should be "/home/jasonjx/modded_nanogpt/data"
   - 'train.verbose=False'
-  - 'train.monitor_enabled=False' 
+  - 'train.monitor_enabled=True' 
   - 'train.DDP=True'
   - 'train.use_bf16=True'
   - 'train.monitor_interval=200' 
@@ -38,7 +38,8 @@ metric:
 
 parameters:
   optimizer.learning_rate:
-    values: [3e-3, 5e-3, 7e-3, 1e-2]
+    values: [7e-4, 1e-3, 3e-3, 5e-3]
 
 name: AdamW_lr_sweep
 project: SwiGLUNanoChat|Token2.5B|Tuned|bf16
+entity: AdaShampoo
