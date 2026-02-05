@@ -17,9 +17,9 @@ command:
   - 'model=gpt2'
   - 'optimizer=muon'
   - 'train.train_steps=2400'
-  - 'train.batch_size=32'
+  - 'train.batch_size=64'
   - 'train.wandb_project="SwiGLUNanoChat|Token2.5B|Tuned|bf16"' 
-  - 'dataset.dataset_path="/projects/bfgo/data"' #should be "/home/jasonjx/modded_nanogpt/data"
+  - 'dataset.dataset_path="/home/jasonjx/modded_nanogpt/data"' 
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' 
   - 'train.DDP=True'
@@ -38,7 +38,7 @@ metric:
 
 parameters:
   optimizer.learning_rate:
-    values: [3e-3, 5e-3, 7e-3, 1e-2]
+    values: [3e-3, 5e-3, 7e-3, 1e-2, 3e-2]
 
 name: Muon_lr_sweep
 project: SwiGLUNanoChat|Token2.5B|Tuned|bf16
