@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=AdamW_lr_sweep
+#SBATCH --job-name=RSG_debug
 #SBATCH --time=1:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4

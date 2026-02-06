@@ -1,4 +1,4 @@
-optimizer_name: "ProjectedMuon"
+optimizer_name: "RSG"
 learning_rate: 0.01
 constraint_type: kaiyue_frobenius # "spectral" or "kaiyue_frobenius" or "spectral_frobenius" "output_oblique" or "input_oblique"
 weight_decay: 0.0

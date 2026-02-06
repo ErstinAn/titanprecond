@@ -254,6 +254,10 @@ def main(cfg: DictConfig):
         # Perform monitoring if needed (BEFORE zero_grad and optimizer.step() to capture gradients)
         if monitor is not None:
             monitor.full_monitoring_step(model, optimizer_class, step)
+        
+        # Synchronize after monitoring to prevent ranks from diverging
+        if cfg.train.DDP:
+            dist.barrier()
 
         # Optimizer step
         optimizer_class.step()
