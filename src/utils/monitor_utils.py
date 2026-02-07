@@ -69,7 +69,7 @@ class TrainingMonitor:
             input_max_norm = torch.max(torch.norm(tensor_cpu, dim=-2, p=2)).item()
 
             # abs max norm
-            abs_max = torch.max(torch.abs(S)).item()
+            abs_max = torch.max(torch.abs(tensor_cpu)).item()
 
             # Effective rank (based on entropy of normalized singular values)
             S_sum = torch.sum(S).item()

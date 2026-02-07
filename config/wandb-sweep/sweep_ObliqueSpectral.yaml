@@ -1,4 +1,4 @@
-# This is the wandb sweep config file for AdamW optimizer
+# This is the wandb sweep config file for ProjectedMuon optimizer
 # Learning rate sweep with 5 values centered around 1e-3
 # ---------------------------------------------------------------------------------
 program: ./main.py  # relative path from /u/kan1/Manifold_Muon
@@ -15,21 +15,19 @@ command:
   - ${program}
   - 'dataset=openwebtext'
   - 'model=gpt2'
-  - 'optimizer=RetractionMuon'
   - 'train.train_steps=2400'
-  - 'train.batch_size=64'
-  - 'train.wandb_project="SwiGLUNanoChat|Token2.5B|Tuned|bf16"' #should be "SwiGLUNanoChat|Token2.5B|Tuned|bf16"
-  - 'dataset.dataset_path="/home/jasonjx/modded_nanogpt/data"' 
+  - 'train.batch_size=32'
+  - 'train.wandb_project="SwiGLUNanoChat|Token2.5B|Tuned|bf16"' 
+  - 'dataset.dataset_path="/home/jasonjx/modded_nanogpt/data"' #should be "/home/jasonjx/modded_nanogpt/data"
   - 'train.verbose=False'
-  - 'train.monitor_enabled=True'  #Should be True
+  - 'train.monitor_enabled=True' 
   - 'train.DDP=True'
   - 'train.use_bf16=True'
-  - 'train.monitor_interval=200' 
+  - 'train.monitor_interval=200'
   - 'model.normalize_layer=True'
   - 'train.warmup_steps=240'
   - 'train.warmup_factor=1e-3'
   - 'train.min_lr=1e-6'
-  - 'optimizer.qkv_split=True'
   - ${args_no_hyphens}
 # —————————————————— This is the hyperparams for tuning ——————————————————
 
@@ -38,12 +36,15 @@ metric:
   goal: minimize
 
 parameters:
-  optimizer.learning_rate:
-    values: [3e-3]
+  optimizer:
+    values: ['RSG']
   optimizer.constraint_type:
-    values: ["kaiyue_frobenius", "spectral_frobenius"]
+    values: ['output_oblique', 'input_oblique', 'spectral']
+  optimizer.learning_rate:
+    values: [3e-2]
   optimizer.radius_scale:
-    values: [0.1, 1.0, 2.0, 5.0]
+    values: [2.0]
 
-name: RetractionMuon_radius_sweep
+name: Oblique|Spectral Baseline
 project: SwiGLUNanoChat|Token2.5B|Tuned|bf16
+# project: NanoChat|Token2.5B|Tuned|bf16

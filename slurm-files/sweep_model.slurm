@@ -1,13 +1,13 @@
 #!/bin/bash
-#SBATCH --job-name=RSG_debug
-#SBATCH --time=1:00:00
+#SBATCH --job-name=oblique_sweep
+#SBATCH --time=8:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
 #SBATCH --exclusive
 #SBATCH --mem=200G
 #SBATCH --output='/u/kan1/Manifold_Muon/logs/slurm_outputs/%x_%j.out'
-#SBATCH --partition=ghx4-interactive
+#SBATCH --partition=ghx4
 #SBATCH --account=bfgo-dtai-gh
 #SBATCH --gpus-per-node=4
 #SBATCH --gpu-bind=verbose,closest

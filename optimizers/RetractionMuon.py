@@ -172,7 +172,7 @@ class RetractionMuon(torch.optim.Optimizer):
                 elif 'frobenius' in ctype:
                     R = c * math.sqrt(d_out) if ctype == 'kaiyue_frobenius' else (c * d_out) / (math.sqrt(d_out) + math.sqrt(d_in))
                 elif 'oblique' in ctype:
-                    R = c * math.sqrt(d_in)
+                    R = c if ctype == 'output_oblique' else c * math.sqrt(d_out/d_in)
 
                 # === 2. Initialize State ===
                 state = self.state[p]

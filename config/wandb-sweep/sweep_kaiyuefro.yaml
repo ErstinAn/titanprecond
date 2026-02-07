@@ -37,8 +37,12 @@ metric:
 
 parameters:
   optimizer:
-    values: ['muon', 'RetractionMuon']
+    values: ['RSG', 'RetractionMuon']
+  optimizer.learning_rate:
+    values: [3e-2]
+  optimizer.constraint_type:
+    values: ['kaiyue_frobenius']
 
-name: Muon_RetractionMuon_baseline_build
+name: Kaiyue Frobenius Baseline
 project: SwiGLUNanoChat|Token2.5B|Tuned|bf16
 # project: NanoChat|Token2.5B|Tuned|bf16

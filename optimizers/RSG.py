@@ -155,7 +155,7 @@ class RSG(torch.optim.Optimizer):
 
                 elif ctype == 'output_oblique':
                     # Row normalization: each output neuron has norm R = c * sqrt(d_in)
-                    R = c * math.sqrt(d_in)
+                    R = c
                     row_norms = weight_view.norm(p=2, dim=-1, keepdim=True)
                     W_rows_normed = weight_view / (row_norms + 1e-8)
                     dots = (buf * W_rows_normed).sum(dim=-1, keepdim=True)
@@ -163,7 +163,7 @@ class RSG(torch.optim.Optimizer):
 
                 elif ctype == 'input_oblique':
                     # Column normalization: each input neuron has norm R = c * sqrt(d_out)
-                    R = c * math.sqrt(d_out)
+                    R = c * math.sqrt(d_out/d_in)
                     col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
                     W_cols_normed = weight_view / (col_norms + 1e-8)
                     dots = (buf * W_cols_normed).sum(dim=-2, keepdim=True)

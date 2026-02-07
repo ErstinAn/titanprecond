@@ -300,13 +300,13 @@ class GPT(nn.Module):
                 weight_view.mul_(R / (fro_norm + 1e-8))
             elif constraint_type == 'output_oblique':
                 # Each row (output neuron) has L2 norm = R = c * sqrt(d_in)
-                R = c * math.sqrt(d_in)
+                R = c
                 row_norms = weight_view.norm(p=2, dim=-1, keepdim=True)
                 weight_view.mul_(R / (row_norms + 1e-8))
 
             elif constraint_type == 'input_oblique':
                 # Each column (input neuron) has L2 norm = R = c * sqrt(d_out)
-                R = c * math.sqrt(d_out)
+                R = c * math.sqrt(d_out/d_in)
                 col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
                 weight_view.mul_(R / (col_norms + 1e-8))
 
