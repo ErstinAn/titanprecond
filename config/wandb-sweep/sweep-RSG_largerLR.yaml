@@ -39,11 +39,11 @@ metric:
 
 parameters:
   optimizer.constraint_type:
-    values: ["kaiyue_frobenius", "spectral_frobenius"]
+    values: ["kaiyue_frobenius"]
   optimizer.learning_rate:
     values: [3e-2, 5e-2, 7e-2, 1e-1]
   optimizer.radius_scale:
-    values: [2.0]
+    values: [1.0,2.0]
 
 
 name: RSG_largerLR_Sweep
