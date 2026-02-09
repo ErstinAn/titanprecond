@@ -24,18 +24,6 @@ def norm(x):
     # Purely functional rmsnorm with no learnable params
     return F.rms_norm(x, (x.size(-1),))
 
-class RMSNorm(nn.Module):
-    def __init__(self, dim, eps=1e-6):
-        super().__init__()
-        self.eps = eps
-        self.weight = nn.Parameter(torch.ones(dim)) 
-
-    def forward(self, x):
-        x_float = x.float()
-        normed = x_float * torch.rsqrt(x_float.pow(2).mean(-1, keepdim=True) + self.eps)
-        return (normed * self.weight.float()).to(x.dtype)
-
-
 
 def apply_rotary_emb(x, cos, sin):
     assert x.ndim == 4  # multihead attention
@@ -68,7 +56,6 @@ class CausalSelfAttention(nn.Module):
         self.n_kv_head = config.n_kv_head
         self.n_embd = config.n_embd
         self.head_dim = self.n_embd // self.n_head
-        self.normalize_layer = config.normalize_layer
         self.QK_norm = config.QK_norm
         assert self.n_embd % self.n_head == 0
         assert self.n_kv_head <= self.n_head and self.n_head % self.n_kv_head == 0
@@ -154,7 +141,7 @@ class Block(nn.Module):
         self.mlp = MLP(config)
         self.normalize_layer = config.normalize_layer
         if self.normalize_layer:
-            self.norm = RMSNorm(config.n_embd)
+            self.norm = nn.RMSNorm(config.n_embd, eps=1e-6)
 
     def forward(self, x, cos_sin, kv_cache):
         if self.normalize_layer:
@@ -179,7 +166,7 @@ class GPT(nn.Module):
             "h": nn.ModuleList([Block(config, layer_idx) for layer_idx in range(config.n_layers)]),
         })
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
-        self.norm = RMSNorm(config.n_embd) if config.normalize_layer else None
+        self.norm = nn.RMSNorm(config.n_embd, eps=1e-6) if config.normalize_layer else None
         if config.weight_tie:
             self.lm_head.weight = self.transformer.wte.weight  # weight tying
         # To support meta device initialization, we init the rotary embeddings here, but it's fake

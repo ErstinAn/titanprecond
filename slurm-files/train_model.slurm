@@ -1,6 +1,6 @@
 #!/bin/bash
-#SBATCH --job-name=ProjectedMuon_debug
-#SBATCH --time=00:10:00
+#SBATCH --job-name=MonitorStep_runtime_analysis
+#SBATCH --time=00:30:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
@@ -14,13 +14,13 @@
 #SBATCH --mail-type=all
 #SBATCH --mail-user=ka56@rice.edu
 
-# Usage: sbatch --export=MODEL=gpt2,DATASET=openwebtext,OPTIMIZER=ProjectedMuon,WANDB_PROJECT=debug train_model.slurm 
+# Usage: sbatch --export=OPTIMIZER=ProjectedMuon,MODEL=gpt2,DATASET=openwebtext,WANDB_PROJECT=debug train_model.slurm 
 # OR: sbatch train_model.slurm (uses defaults)
 
 # Parse environment variables with defaults
+OPTIMIZER=${OPTIMIZER:-RSSGD}
 MODEL=${MODEL:-gpt2}
 DATASET=${DATASET:-openwebtext}
-OPTIMIZER=${OPTIMIZER:-ProjectedMuon}
 WANDB_PROJECT=${WANDB_PROJECT:-debug}
 DATASET_PATH=${DATASET_PATH:-/projects/bfgo/data}
 
@@ -32,7 +32,7 @@ module load python/miniforge3_pytorch/2.7.0
 
 # Job information
 echo "=========================================="
-echo "BASGO LLM Training Job"
+echo "LLM Training Job"
 echo "=========================================="
 echo "Job started: $(date)"
 echo "Host: $(hostname)"
@@ -60,19 +60,21 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     model=${MODEL} \
     train.wandb_project=${WANDB_PROJECT} \
     dataset.dataset_path=${DATASET_PATH} \
+    train.wandb_project="123M|QWEN|Token3.77B|Tuned|bf16" \
+    train.verbose=False \
+    train.monitor_enabled=True \
+    train.DDP=True \
+    train.monitor_interval=300 \
+    train.use_bf16=True \
     train.train_steps=2400 \
-    train.batch_size=32 \
-    train.warmup_steps=100 \
+    train.batch_size=64 \
+    train.warmup_steps=240 \
     train.warmup_factor=1e-3 \
     train.min_lr=1e-6 \
-    train.monitor_enabled=True \
     optimizer=${OPTIMIZER} \
     optimizer.learning_rate=1e-3 \
-    optimizer.qk_split=False \
-    train.monitor_interval=20 \
-    train.use_bf16=True \
+    optimizer.qkv_split=True \
     model.normalize_layer=True \
-    model.init='normal'
 
 echo ""
 echo "Training completed: $(date)"

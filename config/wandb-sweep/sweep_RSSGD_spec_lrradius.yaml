@@ -40,7 +40,8 @@ parameters:
   optimizer.constraint_type:
     values: ["spec"]
   optimizer.learning_rate:
-    values: [5e-3, 1e-2, 3e-2, 5e-2, 1e-1]
+    # values: [5e-3, 1e-2, 3e-2, 5e-2, 1e-1]
+    values: [5e-3]
   optimizer.radius_scale:
     values: [0.1, 0.5, 1.0, 2.0]
   train.global_clip_value:

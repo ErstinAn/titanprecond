@@ -6,6 +6,28 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from collections import defaultdict
 
+def power_iteration_random_init(W, steps=20):
+    """
+    针对 Update Direction 使用：随机初始化并多步迭代
+    """
+    is_3d = W.ndim == 3
+    if not is_3d: W = W.unsqueeze(0)
+    b, m, n = W.shape
+
+    u = torch.randn(b, m, 1, device=W.device, dtype=W.dtype)
+    u = u / (u.norm(dim=1, keepdim=True) + 1e-8)
+
+    v = None
+    for _ in range(steps):
+        v = torch.bmm(W.transpose(1, 2), u)
+        v = v / (v.norm(dim=1, keepdim=True) + 1e-8)
+        u = torch.bmm(W, v)
+        u = u / (u.norm(dim=1, keepdim=True) + 1e-8)
+
+    sigma = torch.bmm(torch.bmm(u.transpose(1, 2), W), v)
+    if not is_3d: sigma = sigma.squeeze(0).squeeze(-1).squeeze(-1)
+    return sigma
+
 class TrainingMonitor:
     """Comprehensive training monitor for tracking various metrics during training."""
 
@@ -23,10 +45,11 @@ class TrainingMonitor:
     def should_monitor(self, step: int) -> bool:
         """Check if current step should be monitored."""
         return step % self.monitor_interval == 0 and self.rank == 0
+    
 
     def compute_svd_metrics(self, tensor: torch.Tensor, name: str = "") -> Dict[str, float]:
         """
-        Compute SVD-based metrics for a 2D tensor.
+        Compute metrics using power iteration for a 2D tensor.
 
         Args:
             tensor: 2D tensor to analyze
@@ -38,52 +61,33 @@ class TrainingMonitor:
         if tensor.ndim != 2:
             return {}
 
-        # Move to CPU for SVD computation to avoid memory issues
-        tensor_cpu = tensor.detach().cpu().float()
+        tensor_float = tensor.detach().float()  # Keep on original device
 
         try:
-            # Check for invalid values before SVD
-            if torch.isnan(tensor_cpu).any() or torch.isinf(tensor_cpu).any():
-                print(f"Warning: NaN/Inf detected in tensor {name}, skipping SVD computation")
+            if torch.isnan(tensor_float).any() or torch.isinf(tensor_float).any():
+                print(f"Warning: NaN/Inf detected in tensor {name}, skipping")
                 return {}
 
-            # Compute SVD
-            S = torch.linalg.svdvals(tensor_cpu)
-
-            # Check SVD results
-            if torch.isnan(S).any() or torch.isinf(S).any() or len(S) == 0:
-                print(f"Warning: Invalid SVD results for {name}, skipping")
-                return {}
-
-
-            # Spectral norm (largest singular value)
-            spectral_norm = S[0].item() if len(S) > 0 else 0.0
+            # Use power iteration to compute spectral norm
+            spectral_norm = power_iteration_random_init(tensor_float, steps=20).item()
 
             # Frobenius norm
-            frobenius_norm = torch.norm(tensor_cpu, p='fro').item()
+            frobenius_norm = torch.norm(tensor_float, p='fro').item()
 
             # output-wise max norm
-            output_max_norm = torch.max(torch.norm(tensor_cpu, dim=-1, p=2)).item()
+            output_max_norm = torch.max(torch.norm(tensor_float, dim=-1, p=2)).item()
 
             # input-wise max norm
-            input_max_norm = torch.max(torch.norm(tensor_cpu, dim=-2, p=2)).item()
+            input_max_norm = torch.max(torch.norm(tensor_float, dim=-2, p=2)).item()
 
-            # abs max norm
-            abs_max = torch.max(torch.abs(tensor_cpu)).item()
+            # abs max
+            abs_max = torch.max(torch.abs(tensor_float)).item()
 
-            # Effective rank (based on entropy of normalized singular values)
-            S_sum = torch.sum(S).item()
-            if S_sum < 1e-12:  # All singular values are essentially zero
-                effective_rank = 0.0
+            # Stable rank = frobenius^2 / spectral^2
+            if spectral_norm > 1e-12:
+                stable_rank = (frobenius_norm ** 2) / (spectral_norm ** 2)
             else:
-                S_normalized = S / S_sum
-                S_normalized = S_normalized[S_normalized > 1e-12]  # Filter out near-zero values
-                if len(S_normalized) > 0:
-                    log_S = torch.log(S_normalized + 1e-15)  # Add small epsilon for log stability
-                    entropy = -torch.sum(S_normalized * log_S).item()
-                    effective_rank = math.exp(entropy)
-                else:
-                    effective_rank = 0.0
+                stable_rank = 0.0
 
             return {
                 f"{name}_input_norm": input_max_norm,
@@ -91,77 +95,62 @@ class TrainingMonitor:
                 f"{name}_Frobenius": frobenius_norm,
                 f"{name}_output_max": output_max_norm,
                 f"{name}_abs_max": abs_max,
-                f"{name}_Erank": effective_rank
+                f"{name}_Srank": stable_rank
             }
 
         except Exception as e:
-            print(f"Warning: SVD computation failed for {name}: {e}")
+            print(f"Warning: Metrics computation failed for {name}: {e}")
             return {}
 
     def compute_activation_metrics(self, tensor: torch.Tensor, name: str = "") -> Dict[str, float]:
         """
-        Compute SVD-based metrics for activation tensors.
-        Uses Nuclear norm instead of input_norm (compared to compute_svd_metrics).
+        Compute metrics for activation tensors using power iteration.
 
         Args:
             tensor: 2D tensor to analyze
             name: Name identifier for the tensor
 
         Returns:
-            Dictionary containing: Nuclear, Spectral, Frobenius, output_max, abs_max, Erank
+            Dictionary containing: Spectral, Frobenius, output_max, abs_max, Srank
         """
         if tensor.ndim != 2:
             return {}
 
-        tensor_cpu = tensor.detach().cpu().float()
+        tensor_float = tensor.detach().float()  # Keep on original device
 
         try:
-            if torch.isnan(tensor_cpu).any() or torch.isinf(tensor_cpu).any():
-                print(f"Warning: NaN/Inf detected in tensor {name}, skipping computation")
+            if torch.isnan(tensor_float).any() or torch.isinf(tensor_float).any():
+                print(f"Warning: NaN/Inf detected in tensor {name}, skipping")
                 return {}
 
-            S = torch.linalg.svdvals(tensor_cpu)
-
-            if torch.isnan(S).any() or torch.isinf(S).any() or len(S) == 0:
-                print(f"Warning: Invalid SVD results for {name}, skipping")
-                return {}
-
-            # Nuclear norm (sum of singular values)
-            nuclear_norm = torch.sum(S).item()
-
-            # Spectral norm (largest singular value)
-            spectral_norm = S[0].item() if len(S) > 0 else 0.0
+            # Use power iteration to compute spectral norm
+            spectral_norm = power_iteration_random_init(tensor_float, steps=20).item()
 
             # Frobenius norm
-            frobenius_norm = torch.norm(tensor_cpu, p='fro').item()
+            frobenius_norm = torch.norm(tensor_float, p='fro').item()
 
             # output-wise max norm
-            output_max_norm = torch.max(torch.norm(tensor_cpu, dim=-1, p=2)).item()
+            output_max_norm = torch.max(torch.norm(tensor_float, dim=-1, p=2)).item()
 
-            # abs max (maximum absolute value of tensor elements)
-            abs_max = torch.max(torch.abs(tensor_cpu)).item()
+            # input-wise max norm
+            input_max_norm = torch.max(torch.norm(tensor_float, dim=-2, p=2)).item()
 
-            # Effective rank
-            S_sum = nuclear_norm
-            if S_sum < 1e-12:
-                effective_rank = 0.0
+            # abs max
+            abs_max = torch.max(torch.abs(tensor_float)).item()
+
+            # Stable rank = frobenius^2 / spectral^2
+            if spectral_norm > 1e-12:
+                stable_rank = (frobenius_norm ** 2) / (spectral_norm ** 2)
             else:
-                S_normalized = S / S_sum
-                S_normalized = S_normalized[S_normalized > 1e-12]
-                if len(S_normalized) > 0:
-                    log_S = torch.log(S_normalized + 1e-15)
-                    entropy = -torch.sum(S_normalized * log_S).item()
-                    effective_rank = math.exp(entropy)
-                else:
-                    effective_rank = 0.0
+                stable_rank = 0.0
 
             return {
-                f"{name}_Nuclear": nuclear_norm,
                 f"{name}_Spectral": spectral_norm,
                 f"{name}_Frobenius": frobenius_norm,
                 f"{name}_output_max": output_max_norm,
+                f"{name}_input_max": input_max_norm,
                 f"{name}_abs_max": abs_max,
-                f"{name}_Erank": effective_rank
+                f"{name}_Srank": stable_rank
             }
 
         except Exception as e:
@@ -392,7 +381,7 @@ class TrainingMonitor:
         Monitor all layers' SwiGLU activation values using activation metrics.
 
         Returns:
-            Dictionary with SwiGLU activation metrics (Nuclear, Spectral, Frobenius, output_max, abs_max, Erank)
+            Dictionary with SwiGLU activation metrics (Spectral, Frobenius, output_max, abs_max, Srank)
         """
         metrics = {}
         for name, tensor in self.swiglu_outputs.items():
