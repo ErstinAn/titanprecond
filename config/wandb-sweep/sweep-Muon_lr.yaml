@@ -38,7 +38,7 @@ metric:
 
 parameters:
   optimizer.learning_rate:
-    values: [5e-3, 7e-3, 1e-2, 3e-2, 5e-2, 1e-1]
+    values: [5e-3, 1e-2, 3e-2, 5e-2, 1e-1]
   train.global_clip_value:
     values: [0.0]
 
