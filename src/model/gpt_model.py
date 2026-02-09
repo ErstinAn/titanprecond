@@ -24,6 +24,18 @@ def norm(x):
     # Purely functional rmsnorm with no learnable params
     return F.rms_norm(x, (x.size(-1),))
 
+class RMSNorm(nn.Module):
+    def __init__(self, dim, eps=1e-6):
+        super().__init__()
+        self.eps = eps
+        self.weight = nn.Parameter(torch.ones(dim)) 
+
+    def forward(self, x):
+        x_float = x.float()
+        normed = x_float * torch.rsqrt(x_float.pow(2).mean(-1, keepdim=True) + self.eps)
+        return (normed * self.weight.float()).to(x.dtype)
+
+
 
 def apply_rotary_emb(x, cos, sin):
     assert x.ndim == 4  # multihead attention
@@ -57,6 +69,7 @@ class CausalSelfAttention(nn.Module):
         self.n_embd = config.n_embd
         self.head_dim = self.n_embd // self.n_head
         self.normalize_layer = config.normalize_layer
+        self.QK_norm = config.QK_norm
         assert self.n_embd % self.n_head == 0
         assert self.n_kv_head <= self.n_head and self.n_head % self.n_kv_head == 0
         self.c_q = nn.Linear(self.n_embd, self.n_head * self.head_dim, bias=False)
@@ -75,7 +88,7 @@ class CausalSelfAttention(nn.Module):
         # Apply Rotary Embeddings to queries and keys to get relative positional encoding
         cos, sin = cos_sin
         q, k = apply_rotary_emb(q, cos, sin), apply_rotary_emb(k, cos, sin) # QK rotary embedding
-        if self.normalize_layer:
+        if self.QK_norm:
             q, k = norm(q), norm(k) # QK norm
         q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2) # make head be batch dim, i.e. (B, T, H, D) -> (B, H, T, D)
 
@@ -140,11 +153,13 @@ class Block(nn.Module):
         self.attn = CausalSelfAttention(config, layer_idx)
         self.mlp = MLP(config)
         self.normalize_layer = config.normalize_layer
+        if self.normalize_layer:
+            self.norm = RMSNorm(config.n_embd)
 
     def forward(self, x, cos_sin, kv_cache):
         if self.normalize_layer:
-            x = x + self.attn(norm(x), cos_sin, kv_cache)
-            x = x + self.mlp(norm(x))
+            x = x + self.attn(self.norm(x), cos_sin, kv_cache)
+            x = x + self.mlp(self.norm(x))
         else:
             x = x + self.attn(x, cos_sin, kv_cache)
             x = x + self.mlp(x)
@@ -164,6 +179,9 @@ class GPT(nn.Module):
             "h": nn.ModuleList([Block(config, layer_idx) for layer_idx in range(config.n_layers)]),
         })
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
+        self.norm = RMSNorm(config.n_embd) if config.normalize_layer else None
+        if config.weight_tie:
+            self.lm_head.weight = self.transformer.wte.weight  # weight tying
         # To support meta device initialization, we init the rotary embeddings here, but it's fake
         # As for rotary_seq_len, these rotary embeddings are pretty small/cheap in memory,
         # so let's just over-compute them, but assert fail if we ever reach that amount.
@@ -204,7 +222,7 @@ class GPT(nn.Module):
                 torch.nn.init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding) or 'lm_head' in module._get_name().lower():
         # elif isinstance(module, nn.Embedding):
-            torch.nn.init.normal_(module.weight, mean=0.0, std=1.0)
+            torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
 
     def _power_iteration_batched(self, W, steps=20):
         """Compute largest singular value using power iteration. Supports 2D and 3D tensors."""
@@ -272,7 +290,7 @@ class GPT(nn.Module):
             else:
                 d_out, d_in = weight_view.shape
 
-            if constraint_type == 'spectral':
+            if constraint_type == 'spec':
                 # Retract to spectral norm = R = c * sqrt(d_out / d_in)
                 R = c * math.sqrt(d_out / d_in)
                 sigma = self._power_iteration_batched(weight_view, steps=20)
@@ -281,32 +299,25 @@ class GPT(nn.Module):
                 else:
                     weight_view.mul_(R / (sigma + 1e-8))
 
-            elif constraint_type == 'kaiyue_frobenius':
+            elif constraint_type == 'fro':
                 # Retract to Frobenius norm = R = c * sqrt(d_out)
-                R = c * math.sqrt(d_out)
+                R = c * math.sqrt(d_out) * min(math.sqrt(d_out / d_in), 1.0)
                 if is_reshaped:
                     fro_norm = weight_view.norm(p='fro', dim=(-2, -1), keepdim=True)
                 else:
                     fro_norm = weight_view.norm(p='fro')
                 weight_view.mul_(R / (fro_norm + 1e-8))
             
-            elif constraint_type == 'spectral_frobenius':
-                # Retract to Frobenius norm = R = c * d_out / (sqrt(d_out) + sqrt(d_in))
-                R = (c * d_out) / (math.sqrt(d_out) + math.sqrt(d_in))
-                if is_reshaped:
-                    fro_norm = weight_view.norm(p='fro', dim=(-2, -1), keepdim=True)
-                else:
-                    fro_norm = weight_view.norm(p='fro')
-                weight_view.mul_(R / (fro_norm + 1e-8))
-            elif constraint_type == 'output_oblique':
+            
+            elif constraint_type == 'oobl':
                 # Each row (output neuron) has L2 norm = R = c * sqrt(d_in)
-                R = c
+                R = c * min(math.sqrt(d_out / d_in), 1.0)
                 row_norms = weight_view.norm(p=2, dim=-1, keepdim=True)
                 weight_view.mul_(R / (row_norms + 1e-8))
 
-            elif constraint_type == 'input_oblique':
+            elif constraint_type == 'iobl':
                 # Each column (input neuron) has L2 norm = R = c * sqrt(d_out)
-                R = c * math.sqrt(d_out/d_in)
+                R = c * math.sqrt(d_out/d_in) * min(math.sqrt(d_out / d_in), 1.0)
                 col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
                 weight_view.mul_(R / (col_norms + 1e-8))
 
@@ -348,16 +359,46 @@ class GPT(nn.Module):
         # Separate out all parameters into 3 groups (matrix, embedding, lm_head)
         names = []
         matrix_params = []
-        for name, param in self.transformer.h.named_parameters():
-            if param.requires_grad:
-                assert param.ndim >= 2, "This model only works with parameters with ndim >= 2"
+        RMSNorm_params = []
+        embedding_params = []   # Embedding
+        lm_head_params = []     # LM Head
+        for name, param in self.named_parameters():
+            if not param.requires_grad:
+                continue
+            
+            if 'wte' in name:
+                embedding_params.append(param)
+            
+            # 2. LM head parameters (if not weight tied)
+            elif 'lm_head' in name:
+                lm_head_params.append(param)
+            
+            # 3. Grab all RMSNorm parameters (and possibly Bias)
+            # The criterion here is: as long as it is 1-dimensional, it is considered Norm or Bias
+            elif param.ndim == 1:
+                RMSNorm_params.append(param)
+            
+            # 4. The remaining 2D+ matrix parameters (Attention Projections, MLP weights)
+            elif param.ndim >= 2:
                 names.append(name)
                 matrix_params.append(param)
-        # matrix_params = list(self.transformer.h.parameters())
-        embedding_params = list(self.transformer.wte.parameters())
-        lm_head_params = list(self.lm_head.parameters())
-        assert len(list(self.parameters())) == len(matrix_params) + len(embedding_params) + len(lm_head_params)
-        return matrix_params, names, embedding_params, lm_head_params
+        # for name, param in self.transformer.h.named_parameters():
+        #     if param.requires_grad:
+        #         if param.ndim == 1:
+        #             RMSNorm_params.append(param)
+        #         elif param.ndim >= 2:
+        #             names.append(name)
+        #             matrix_params.append(param)
+        # # matrix_params = list(self.transformer.h.parameters())
+        # embedding_params = list(self.transformer.wte.parameters())
+        if self.config.weight_tie:
+            lm_head_params = None
+            assert len(list(self.parameters())) == len(matrix_params) + len(embedding_params) + len(RMSNorm_params)
+        else:
+            lm_head_params = list(self.lm_head.parameters())
+            assert len(list(self.parameters())) == len(matrix_params) + len(embedding_params) + len(lm_head_params) + len(RMSNorm_params)
+        
+        return matrix_params, names, RMSNorm_params, embedding_params, lm_head_params
 
     def forward(self, idx, targets=None, kv_cache=None, loss_reduction='mean'):
         B, T = idx.size()
@@ -373,14 +414,14 @@ class GPT(nn.Module):
         # Forward the trunk of the Transformer
         x = self.transformer.wte(idx)
         if self.config.normalize_layer:
-            x = norm(x)
+            x = self.norm(x)
         for block in self.transformer.h:
             x = block(x, cos_sin, kv_cache)
         if self.config.normalize_layer:
-            x = norm(x)
+            x = self.norm(x)
 
         # Forward the lm_head (compute logits)
-        softcap = 15
+        softcap = 15.0 # default softcap value, can be tuned
         if targets is not None:
             # training mode: compute and return the loss
             # TODO: experiment with Liger Kernels / chunked cross-entropy etc.

@@ -1,0 +1,8 @@
+optimizer_name: "RSSGD"
+learning_rate: 0.01
+constraint_type: frob # "spec" or "frob" or "oobl" or "iobl"
+weight_decay: 0.0
+beta1: 0.9
+radius_scale: 1.0
+use_retraction: true
+qkv_split: true

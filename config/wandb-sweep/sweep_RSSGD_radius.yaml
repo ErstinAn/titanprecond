@@ -1,4 +1,4 @@
-# This is the wandb sweep config file for AdamW optimizer
+# This is the wandb sweep config file for RSSGD optimizer
 # Learning rate sweep with 5 values centered around 1e-3
 # ---------------------------------------------------------------------------------
 program: ./main.py  # relative path from /u/kan1/Manifold_Muon
@@ -15,21 +15,20 @@ command:
   - ${program}
   - 'dataset=openwebtext'
   - 'model=gpt2'
-  - 'optimizer=RSG'
-  - 'train.train_steps=2400'
+  - 'optimizer=RSSGD'
+  - 'train.train_steps=3600' # should be 3600
   - 'train.batch_size=64'
-  - 'train.wandb_project="SwiGLUNanoChat|Token2.5B|Tuned|bf16"' #should be "SwiGLUNanoChat|Token2.5B|Tuned|bf16"
-  - 'dataset.dataset_path="/home/jasonjx/modded_nanogpt/data"' #should be "/home/jasonjx/modded_nanogpt/data"
+  - 'train.wandb_project="123M|QWEN|Token3.77B|Tuned|bf16"' 
+  - 'dataset.dataset_path="/home/jasonjx/modded_nanogpt/data"' 
   - 'train.verbose=False'
-  - 'train.monitor_enabled=True'  #Should be True
+  - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'
   - 'train.use_bf16=True'
-  - 'train.monitor_interval=200' 
-  - 'model.normalize_layer=True'
-  - 'train.warmup_steps=240'
+  - 'train.monitor_interval=300' #should be 300
+  - 'model.normalize_layer=True' 
+  - 'train.warmup_steps=360' # should be 360
   - 'train.warmup_factor=1e-3'
   - 'train.min_lr=1e-6'
-  - 'optimizer.qkv_split=True'
   - ${args_no_hyphens}
 # —————————————————— This is the hyperparams for tuning ——————————————————
 
@@ -39,11 +38,13 @@ metric:
 
 parameters:
   optimizer.learning_rate:
-    values: [3e-3]
+    values: [5e-3, 1e-2, 3e-2, 5e-2, 1e-1]
   optimizer.constraint_type:
-    values: ["kaiyue_frobenius", "spectral_frobenius"]
+    values: ["frob", "spec", "oobl", "iobl"] # "spec" or "frob" or "oobl" or "iobl"
   optimizer.radius_scale:
-    values: [0.1, 1.0, 2.0, 5.0]
+    values: [0.1, 0.5, 1.0, 2.0]
+  train.global_clip_value:
+    values: [0.0]
 
-name: RSG_radius_sweep
-project: SwiGLUNanoChat|Token2.5B|Tuned|bf16
+name: RSSGD_radius|LRsweep
+project: 123M|QWEN|Token3.77B|Tuned|bf16

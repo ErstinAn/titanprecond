@@ -17,7 +17,7 @@ train:
   wandb_project: "debug"
   # ------------------------------------------------------------------
   # Training Parameters: 
-  train_steps: 2400
+  train_steps: 3600
   batch_size: 64
   test_batch_size: 64
   eval_tokens: 5242880
@@ -32,12 +32,12 @@ train:
   DDP: True
   gradient_accumulation_steps: 8
   # Gradient Clipping Parameters:
-  global_clip_value: 1.0  # Clip the global norm of gradients to this value
+  global_clip_value: 0.0  # Clip the global norm of gradients to this value
   use_bf16: true  # Enable BFloat16 mixed precision training 
   enable_nan_detection: true  # Enable basic NaN detection
   # ------------------------------------------------------------------
   # Learning Rate Scheduler Parameters:
-  warmup_steps: 240 # Warmup steps for learning rate scheduler
+  warmup_steps: 360 # Warmup steps for learning rate scheduler
   warmup_factor: 1e-3 # Initial learning rate factor during warmup
   min_lr: 1e-6 # Minimum learning rate after decay
   # ------------------------------------------------------------------

@@ -56,13 +56,13 @@ def power_iteration_random_init(W, steps=10):
     return sigma
 
 
-class RSG(torch.optim.Optimizer):
+class RSSGD(torch.optim.Optimizer):
     def __init__(self, params, names, cfg):
         defaults = dict(
             lr=cfg.optimizer.learning_rate,
             weight_decay=cfg.optimizer.weight_decay,
             momentum=cfg.optimizer.beta1,
-            constraint_type=getattr(cfg.optimizer, 'constraint_type', 'spectral'),
+            constraint_type=getattr(cfg.optimizer, 'constraint_type', 'fro'),
             radius_scale=getattr(cfg.optimizer, 'radius_scale', 2.0),
             use_retraction=getattr(cfg.optimizer, 'use_retraction', True)
         )
@@ -119,7 +119,7 @@ class RSG(torch.optim.Optimizer):
                     state['step'] = 0
                     if self.log_update:
                         state['update'] = torch.zeros_like(p.grad)
-                    if ctype == 'spectral':
+                    if ctype == 'spec':
                         b, m, _ = (weight_view.shape if weight_view.ndim == 3 else (1, *weight_view.shape))
                         state['u'] = torch.randn(b, m, 1, device=p.device, dtype=p.dtype)
                         state['u'] = state['u'] / (state['u'].norm(dim=1, keepdim=True) + 1e-8)
@@ -131,7 +131,7 @@ class RSG(torch.optim.Optimizer):
 
                 d_out, d_in = weight_view.shape[-2], weight_view.shape[-1]
 
-                if ctype == 'spectral':
+                if ctype == 'spec':
                     u_cached = state['u']
                     u, v, sigma = power_iteration_warm_start(weight_view, u_cached, steps=1)
                     state['u'] = u
@@ -141,10 +141,10 @@ class RSG(torch.optim.Optimizer):
                     alpha = torch.matmul(u.transpose(-2, -1), Mv)
                     projection_term = torch.matmul(alpha * u, v.transpose(-2, -1))
 
-                elif 'frobenius' in ctype:
+                elif 'frob' in ctype:
                     dim_reduce = (-2, -1) if weight_view.ndim == 3 else None
                     w_norm = weight_view.norm(p='fro', dim=dim_reduce, keepdim=True)
-                    R = c * math.sqrt(d_out) if ctype == 'kaiyue_frobenius' else (c * d_out) / (math.sqrt(d_out) + math.sqrt(d_in))
+                    R = c * math.sqrt(d_out) * min(math.sqrt(d_out / d_in), 1.0)
                     W_dir = weight_view / (w_norm ** 2 + 1e-8)
                     if weight_view.ndim == 3:
                         alpha = (buf * W_dir).sum(dim=(-2, -1), keepdim=True)
@@ -153,24 +153,24 @@ class RSG(torch.optim.Optimizer):
                     projection_term = alpha * W_dir
                 
 
-                elif ctype == 'output_oblique':
+                elif ctype == 'oobl':
                     # Row normalization: each output neuron has norm R = c * sqrt(d_in)
-                    R = c
+                    R = c * min(math.sqrt(d_out / d_in), 1.0)
                     row_norms = weight_view.norm(p=2, dim=-1, keepdim=True)
                     W_rows_normed = weight_view / (row_norms + 1e-8)
                     dots = (buf * W_rows_normed).sum(dim=-1, keepdim=True)
                     projection_term = dots * W_rows_normed
 
-                elif ctype == 'input_oblique':
+                elif ctype == 'iobl':
                     # Column normalization: each input neuron has norm R = c * sqrt(d_out)
-                    R = c * math.sqrt(d_out/d_in)
+                    R = c * math.sqrt(d_out/d_in) * min(math.sqrt(d_out / d_in), 1.0)
                     col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
                     W_cols_normed = weight_view / (col_norms + 1e-8)
                     dots = (buf * W_cols_normed).sum(dim=-2, keepdim=True)
                     projection_term = dots * W_cols_normed
 
                 else:
-                    raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spectral', 'frobenius', 'output_oblique', or 'input_oblique'.")
+                    raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spec', 'frob', 'oobl', or 'iobl'.")
 
                 Rie_buf = buf - projection_term
 
@@ -187,24 +187,24 @@ class RSG(torch.optim.Optimizer):
                 
 
                 # === 5. Normalization of Update O ===
-                if ctype == 'spectral':
+                if ctype == 'spec':
                     sigma_update = power_iteration_random_init(update_direction, steps=10)
                     update_direction.div_(sigma_update + 1e-8)
 
-                elif 'frobenius' in ctype:
+                elif 'frob' in ctype:
                     dim_reduce = (-2, -1) if update_direction.ndim == 3 else None
                     norm_update = update_direction.norm(p='fro', dim=dim_reduce, keepdim=True)
                     update_direction.div_(norm_update + 1e-8)
 
-                elif ctype == 'output_oblique':
+                elif ctype == 'oobl':
                     row_norms_update = update_direction.norm(p=2, dim=-1, keepdim=True)
                     update_direction.div_(row_norms_update + 1e-8)
 
-                elif ctype == 'input_oblique':
+                elif ctype == 'iobl':
                     col_norms_update = update_direction.norm(p=2, dim=-2, keepdim=True)
                     update_direction.div_(col_norms_update + 1e-8)
                 else:
-                    raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spectral', 'frobenius', 'output_oblique', or 'input_oblique'.")
+                    raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spec', 'frob', 'oobl', or 'iobl'.")
                 # === 5. Update ===
                 state['step'] += 1
 
@@ -222,15 +222,15 @@ class RSG(torch.optim.Optimizer):
 
                 # === 6. Retraction ===
                 if use_retraction:
-                    if ctype == 'spectral':
+                    if ctype == 'spec':
                         _, _, current_val = power_iteration_warm_start(weight_view, state['u'], steps=2)
-                    elif 'frobenius' in ctype:
+                    elif 'frob' in ctype:
                         dim_reduce = (-2, -1) if weight_view.ndim == 3 else None
                         current_val = weight_view.norm(p='fro', dim=dim_reduce, keepdim=True)
-                    elif ctype == 'output_oblique':
+                    elif ctype == 'oobl':
                         current_val = weight_view.norm(p=2, dim=-1, keepdim=True)
 
-                    elif ctype == 'input_oblique':
+                    elif ctype == 'iobl':
                         current_val = weight_view.norm(p=2, dim=-2, keepdim=True)
 
                     scale_factor = R / (current_val + 1e-8)

@@ -1,6 +1,5 @@
 from importlib import import_module
 from optimizers.utils.scheduler import *
-from optimizers.scale import SCALE
 import torch.nn as nn
 import torch.optim.lr_scheduler as scheduler
 import time
@@ -100,8 +99,11 @@ def get_lr_scheduler(optimizer, cfg, total_steps):
     return lr_scheduler
 
 def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
-    matrix_params, matrix_names, emb_params, lm_head_params = model.module.get_parameter_groups()
-    col_norm_params = emb_params + lm_head_params
+    matrix_params, matrix_names, RMSNorm_params, emb_params, lm_head_params = model.module.get_parameter_groups()
+    if lm_head_params is None:
+        col_norm_params = emb_params + RMSNorm_params
+    else:
+        col_norm_params = emb_params + lm_head_params + RMSNorm_params
     # This is only for debugging
     # matrix_params = matrix_params + lm_head_params
     # for name, param in model.named_parameters():
@@ -111,7 +113,7 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
     #         else:
     #             other_params.append(param)
     #             other_names.append(name)
-    assert len(col_norm_params) >= 1, "No embedding and lm_head parameters found in the model."
+    assert len(col_norm_params) >= 1, "No embedding, lm_head, and RMSNorm parameters found in the model."
     optimizers_list = []
     # if cfg.optimizer.optimizer_name != 'muon':
     #     emb_optimizer = SCALE(
@@ -132,8 +134,8 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
     col_optimizer = torch.optim.AdamW(
         col_norm_params,
         lr = cfg.optimizer.learning_rate,
-        betas=(0.9, 0.99),
-        weight_decay=0.1,
+        betas=(0.9, 0.95),
+        weight_decay=0.0,
         eps=1e-8,
     )
     optimizers_list.append(col_optimizer)
@@ -145,7 +147,7 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
                 lr = cfg.optimizer.learning_rate,
                 betas=(cfg.optimizer.beta1, cfg.optimizer.beta2),
                 weight_decay=cfg.optimizer.weight_decay,
-                eps=cfg.optimizer.damping,
+                eps=cfg.optimizer.eps,
             )
         elif cfg.optimizer.optimizer_name == 'muon':
             try:

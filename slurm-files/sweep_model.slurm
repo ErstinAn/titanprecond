@@ -1,13 +1,13 @@
 #!/bin/bash
-#SBATCH --job-name=oblique_sweep
-#SBATCH --time=8:00:00
+#SBATCH --job-name=muon_nogradclip_sweep
+#SBATCH --time=1:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --cpus-per-task=6
 #SBATCH --exclusive
 #SBATCH --mem=200G
 #SBATCH --output='/u/kan1/Manifold_Muon/logs/slurm_outputs/%x_%j.out'
-#SBATCH --partition=ghx4
+#SBATCH --partition=ghx4-interactive
 #SBATCH --account=bfgo-dtai-gh
 #SBATCH --gpus-per-node=4
 #SBATCH --gpu-bind=verbose,closest
@@ -33,7 +33,7 @@ export MASTER_PORT=29500
 
 # Job information
 echo "=========================================="
-echo "BASGO WandB Sweep Job"
+echo "Muon No Grad Clip WandB Sweep Job"
 echo "=========================================="
 echo "Job started: $(date)"
 echo "Host: $(hostname)"

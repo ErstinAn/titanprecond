@@ -1,8 +1,0 @@
-optimizer_name: "RSG"
-learning_rate: 0.01
-constraint_type: kaiyue_frobenius # "spectral" or "kaiyue_frobenius" or "spectral_frobenius" "output_oblique" or "input_oblique"
-weight_decay: 0.0
-beta1: 0.9
-radius_scale: 1.0
-use_retraction: true
-qkv_split: true

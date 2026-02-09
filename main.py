@@ -24,6 +24,36 @@ import warnings
 
 from torch.profiler import profile, record_function, ProfilerActivity
 
+def compute_global_gradient_metrics(model):
+    """Compute global gradient statistics for monitoring.
+
+    Returns:
+        dict with keys:
+        - gradient_rms_norm: RMS of all gradient elements
+        - gradient_variance: Variance of all gradient elements
+        - gradient_snr: Signal-to-Noise Ratio (RMS norm / sqrt(variance))
+    """
+    all_grads = []
+    for param in model.parameters():
+        if param.grad is not None:
+            all_grads.append(param.grad.data.view(-1))
+
+    if not all_grads:
+        return None
+
+    # Concatenate all gradients into a single flat tensor
+    flat_grads = torch.cat(all_grads)
+
+    # Compute metrics
+    rms_norm = torch.sqrt(torch.mean(flat_grads ** 2)).item()
+    variance = torch.var(flat_grads).item()
+    snr = rms_norm / (math.sqrt(variance) + 1e-8)
+
+    return {
+        'gradient_rms_norm': rms_norm,
+        'gradient_variance': variance,
+        'gradient_snr': snr
+    }
 
 @record
 @hydra.main(config_path="config", config_name="train_config", version_base="1.2")
@@ -249,6 +279,16 @@ def main(cfg: DictConfig):
         # Gradient clipping
         if cfg.train.global_clip_value != 0.0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
+        
+        # Compute and log global gradient metrics (after clipping, before optimizer step)
+        if rank == 0:
+            grad_metrics = compute_global_gradient_metrics(model)
+            if grad_metrics is not None:
+                run.log({
+                    "gradient_rms_norm": grad_metrics['gradient_rms_norm'],
+                    "gradient_variance": grad_metrics['gradient_variance'],
+                    "gradient_snr": grad_metrics['gradient_snr']
+                }, step=step)
 
 
         # Perform monitoring if needed (BEFORE zero_grad and optimizer.step() to capture gradients)
@@ -283,7 +323,8 @@ def main(cfg: DictConfig):
             lr_list = []
             for optimizer in optimizer_class.optimizers:
                 lr_list.append(optimizer.param_groups[0]['lr'])
-            run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]}, step=step)
+            # run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]}, step=step)
+            run.log({"Train Step Loss": loss_item, "learning rate": lr_list[1]}, step=step)
         if cfg.train.DDP:
             dist.barrier()
 
