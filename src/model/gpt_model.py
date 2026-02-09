@@ -299,7 +299,7 @@ class GPT(nn.Module):
                 else:
                     weight_view.mul_(R / (sigma + 1e-8))
 
-            elif constraint_type == 'fro':
+            elif constraint_type == 'frob':
                 # Retract to Frobenius norm = R = c * sqrt(d_out)
                 R = c * math.sqrt(d_out) * min(math.sqrt(d_out / d_in), 1.0)
                 if is_reshaped:
@@ -320,6 +320,9 @@ class GPT(nn.Module):
                 R = c * math.sqrt(d_out/d_in) * min(math.sqrt(d_out / d_in), 1.0)
                 col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
                 weight_view.mul_(R / (col_norms + 1e-8))
+            
+            else:
+                raise ValueError(f"Unsupported constraint type: {constraint_type}")
 
             # === Copy back if reshaped ===
             if is_reshaped:
