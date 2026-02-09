@@ -24,7 +24,7 @@ command:
   - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'
   - 'train.use_bf16=True'
-  - 'train.monitor_interval=300'
+  - 'train.monitor_interval=200'
   - 'model.normalize_layer=True'
   - 'train.warmup_steps=360'
   - 'train.warmup_factor=1e-3'
