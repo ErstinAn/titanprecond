@@ -37,14 +37,14 @@ metric:
   goal: minimize
 
 parameters:
+  optimizer.constraint_type:
+    values: ["spec"]
   optimizer.learning_rate:
     values: [5e-3, 1e-2, 3e-2, 5e-2, 1e-1]
-  optimizer.constraint_type:
-    values: ["frob", "spec", "oobl", "iobl"] # "spec" or "frob" or "oobl" or "iobl"
   optimizer.radius_scale:
     values: [0.1, 0.5, 1.0, 2.0]
   train.global_clip_value:
     values: [0.0]
 
-name: RSSGD_radius|LRsweep
+name: RSSGD_Spectral_radius|LRsweep
 project: 123M|QWEN|Token3.77B|Tuned|bf16
