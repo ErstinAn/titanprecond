@@ -46,6 +46,7 @@ train:
   val_steps: 100
   # ------------------------------------------------------------------
   # Checkpoint Parameters:
+  use_compile: true
   checkpoint:
     enabled: false              # Toggle checkpoint saving
     save_dir: "./checkpoint"    # Fixed directory (single file: latest.pt)
