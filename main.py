@@ -1,5 +1,22 @@
 import sys
 import os
+
+# Triton compatibility patch for PyTorch 2.7.0 dev + Triton 3.6.0
+# PyTorch expects triton.compiler.compiler.triton_key() but some Triton versions don't have it
+def _patch_triton_key():
+    try:
+        from triton.compiler import compiler as triton_compiler
+        if not hasattr(triton_compiler, 'triton_key'):
+            import triton
+            # Create a triton_key function that returns version info for cache invalidation
+            def triton_key():
+                return f"triton-{triton.__version__}"
+            triton_compiler.triton_key = triton_key
+    except ImportError:
+        pass  # Triton not installed, nothing to patch
+
+_patch_triton_key()
+
 import hydra
 from omegaconf import DictConfig, OmegaConf
 from pathlib import Path
@@ -133,9 +150,12 @@ def main(cfg: DictConfig):
 
     # Apply torch.compile for faster execution (before DDP wrapping)
     if cfg.train.get('use_compile', True):
+        # Use "default" mode when monitoring is enabled to avoid CUDA graph conflicts
+        # (reduce-overhead mode uses CUDA Graphs which can overwrite captured tensor memory)
+        compile_mode = "default" if cfg.train.monitor_enabled else "reduce-overhead"
         if rank == 0:
-            print(f"Compiling model with torch.compile (mode=reduce-overhead)...")
-        model = torch.compile(model, mode="reduce-overhead")
+            print(f"Compiling model with torch.compile (mode={compile_mode})...")
+        model = torch.compile(model, mode=compile_mode)
 
     if cfg.train.DDP:
         model = DistributedDataParallel(model, device_ids=[local_rank])                                                 
