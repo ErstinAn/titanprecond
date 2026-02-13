@@ -24,6 +24,9 @@ import warnings
 
 from torch.profiler import profile, record_function, ProfilerActivity
 
+# Enable cudnn benchmark for faster convolutions and matmuls
+torch.backends.cudnn.benchmark = True
+
 def compute_global_gradient_metrics(model):
     """Compute global gradient statistics for monitoring.
 
@@ -124,11 +127,17 @@ def main(cfg: DictConfig):
     if rank == 0:
         print(f"[Rank {local_rank}] Model created. Parameter count: {sum(p.numel() for p in model.parameters()) / 1e6} M")
     
-    if cfg.train.DDP:                                                                                                   
-      print(f"[Rank {rank}] About to initialize DDP...")                                                              
-      import sys; sys.stdout.flush()                                                                                  
-                                                                                                                      
-    if cfg.train.DDP:                                                                                                   
+    if cfg.train.DDP:
+      print(f"[Rank {rank}] About to initialize DDP...")
+      import sys; sys.stdout.flush()
+
+    # Apply torch.compile for faster execution (before DDP wrapping)
+    if cfg.train.get('use_compile', True):
+        if rank == 0:
+            print(f"Compiling model with torch.compile (mode=reduce-overhead)...")
+        model = torch.compile(model, mode="reduce-overhead")
+
+    if cfg.train.DDP:
         model = DistributedDataParallel(model, device_ids=[local_rank])                                                 
                                                                                                                         
     if cfg.train.DDP:                                                                                                   
@@ -255,9 +264,6 @@ def main(cfg: DictConfig):
             else:
                 run.log({"Test Loss": val_loss.item()}, step=step)
             model.train()
-        
-        # Release temporary memory from validation
-        torch.cuda.empty_cache()
 
         for micro_step in range(cfg.train.gradient_accumulation_steps):
             inputs, targets = next(train_iter)
@@ -292,7 +298,8 @@ def main(cfg: DictConfig):
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
         
         # Compute and log global gradient metrics (after clipping, before optimizer step)
-        if rank == 0:
+        # Only compute every 10 steps to reduce overhead
+        if rank == 0 and step % 10 == 0:
             grad_metrics = compute_global_gradient_metrics(model)
             if grad_metrics is not None:
                 run.log({
@@ -305,8 +312,7 @@ def main(cfg: DictConfig):
         # Perform monitoring if needed (BEFORE zero_grad and optimizer.step() to capture gradients)
         if monitor is not None:
             monitor.full_monitoring_step(model, optimizer_class, step)
-            torch.cuda.empty_cache()  # Release temporary memory from monitoring
-        
+
         # Synchronize after monitoring to prevent ranks from diverging
         if cfg.train.DDP:
             dist.barrier()
@@ -337,16 +343,10 @@ def main(cfg: DictConfig):
                 lr_list.append(optimizer.param_groups[0]['lr'])
             # run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]}, step=step)
             run.log({"Train Step Loss": loss_item, "learning rate": lr_list[1]}, step=step)
-        if cfg.train.DDP:
-            dist.barrier()
 
         # Save checkpoint at milestone steps (overwrites previous)
         if checkpoint_enabled and rank == 0 and step in checkpoint_steps:
             save_checkpoint(step)
-
-        # Wait for the validation to finish
-        if cfg.train.DDP:
-            dist.barrier()
 
     # Cleanup monitoring hooks
     if monitor is not None and rank == 0:
