@@ -72,7 +72,7 @@ OMP_NUM_THREADS=6 python -m torch.distributed.run \
     train.warmup_factor=1e-3 \
     train.min_lr=1e-6 \
     optimizer=${OPTIMIZER} \
-    optimizer.learning_rate=1e-3 \
+    optimizer.learning_rate=3e-3 \
     optimizer.qkv_split=True \
     model.normalize_layer=True \
 

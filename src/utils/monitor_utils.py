@@ -300,15 +300,25 @@ class TrainingMonitor:
                     nrep = n_head // n_kv_head
                     k = k.repeat_interleave(nrep, dim=1)  # (B, H, T, D)
 
-                # Compute scaled QK^T and take global max
-                # QK^T shape: (B, H, T, T) → take max across all dims → scalar
+                # Compute scaled QK^T max using chunked computation to avoid
+                # allocating the full (B, H, T, T) tensor which causes memory fragmentation
                 scale = 1.0 / math.sqrt(head_dim)
-                qk_max = (torch.matmul(q, k.transpose(-2, -1)) * scale).max().item()
+                chunk_size = 128  # Process 128 query positions at a time
+                global_max = float('-inf')
+                for i in range(0, T, chunk_size):
+                    end_i = min(i + chunk_size, T)
+                    q_chunk = q[:, :, i:end_i, :]  # (B, H, chunk, D)
+                    # QK^T for this chunk: (B, H, chunk, T)
+                    chunk_qk = torch.matmul(q_chunk, k.transpose(-2, -1)) * scale
+                    chunk_max = chunk_qk.max().item()
+                    global_max = max(global_max, chunk_max)
+                    del chunk_qk  # Immediately release chunk memory
 
-                self.qk_logits_max[layer_name] = qk_max
+                self.qk_logits_max[layer_name] = global_max
 
-                # Clear temporary q storage to save memory
+                # Clear temporary storage to save memory
                 del self.qk_temp_storage[layer_name]
+                del q, k
 
         # Register hooks for each attention layer
         for name, module in model.named_modules():

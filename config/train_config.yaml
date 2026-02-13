@@ -18,8 +18,8 @@ train:
   # ------------------------------------------------------------------
   # Training Parameters: 
   train_steps: 3600
-  batch_size: 64
-  test_batch_size: 64
+  batch_size: 16
+  test_batch_size: 16
   eval_tokens: 5242880
   device: "cuda"
   verbose: false # Enable detailed training logs
@@ -30,7 +30,7 @@ train:
   randomlized: False # If True, fixed the random seed for reproducibility
   seed: 42
   DDP: True
-  gradient_accumulation_steps: 8
+  gradient_accumulation_steps: 16
   # Gradient Clipping Parameters:
   global_clip_value: 0.0  # Clip the global norm of gradients to this value
   use_bf16: true  # Enable BFloat16 mixed precision training 
@@ -42,11 +42,11 @@ train:
   min_lr: 1e-6 # Minimum learning rate after decay
   # ------------------------------------------------------------------
   # validation Parameters:
-  val_iters: 200
+  val_iters: 360
   val_steps: 100
   # ------------------------------------------------------------------
   # Checkpoint Parameters:
   checkpoint:
     enabled: false              # Toggle checkpoint saving
-    save_dir: "./checkpoints"   # Base directory for checkpoints
+    save_dir: "./checkpoint"    # Fixed directory (single file: latest.pt)
 

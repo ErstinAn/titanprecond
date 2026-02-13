@@ -49,6 +49,9 @@ def compute_global_gradient_metrics(model):
     variance = torch.var(flat_grads).item()
     snr = rms_norm / (math.sqrt(variance) + 1e-8)
 
+    # Explicit cleanup to reduce memory fragmentation
+    del flat_grads, all_grads
+
     return {
         'gradient_rms_norm': rms_norm,
         'gradient_variance': variance,
@@ -94,7 +97,7 @@ def main(cfg: DictConfig):
             # project=f'Train {cfg.model.model_name} on {cfg.dataset.dataset_name}',
             project=cfg.train.wandb_project,
             # project='AdaShampoo',
-            name=f'{cfg.optimizer.optimizer_name}_constraint:{constraint}_lr:{cfg.optimizer.learning_rate}_Time:{timestamp}',
+            name=f'{cfg.optimizer.optimizer_name}_{constraint}_lr:{cfg.optimizer.learning_rate}_r:{cfg.optimizer.radius_scale}_Time:{timestamp}',
             reinit=True,
             resume="never",
             dir = str(wandb_dir),
@@ -121,9 +124,16 @@ def main(cfg: DictConfig):
     if rank == 0:
         print(f"[Rank {local_rank}] Model created. Parameter count: {sum(p.numel() for p in model.parameters()) / 1e6} M")
     
-    if cfg.train.DDP:
-        model = DistributedDataParallel(model, device_ids=[local_rank])
-    
+    if cfg.train.DDP:                                                                                                   
+      print(f"[Rank {rank}] About to initialize DDP...")                                                              
+      import sys; sys.stdout.flush()                                                                                  
+                                                                                                                      
+    if cfg.train.DDP:                                                                                                   
+        model = DistributedDataParallel(model, device_ids=[local_rank])                                                 
+                                                                                                                        
+    if cfg.train.DDP:                                                                                                   
+        print(f"[Rank {rank}] DDP initialization completed")                                                            
+        import sys; sys.stdout.flush()  
     # Load the dataset and loss function
     train_loader, val_loader = load_train_test_loaders(cfg)
     train_iter = iter(train_loader)
@@ -170,33 +180,28 @@ def main(cfg: DictConfig):
     checkpoint_dir = None
     checkpoint_steps = set()
     if checkpoint_enabled and rank == 0:
-        # Create checkpoint directory with timestamp: {HH}_{DD}_{MM}
-        timestamp = datetime.datetime.now().strftime("%H_%d_%m")
-        checkpoint_base = cfg.train.checkpoint.get('save_dir', './checkpoints')
-        checkpoint_dir = Path(checkpoint_base) / timestamp
+        # Use fixed directory (no timestamp) - single file will be overwritten
+        checkpoint_dir = Path("./checkpoint")
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
         print(f"Checkpoint saving enabled. Directory: {checkpoint_dir}")
+        print(f"Note: Only one checkpoint file (latest.pt) will be kept, overwriting at each phase.")
 
-        # Calculate milestone steps (0%, 25%, 50%, 75%, 100%)
+        # 4 phase milestones: 25%, 50%, 75%, 100%
         train_steps = cfg.train.train_steps
         checkpoint_steps = {
-            0,                           # Initial (before training)
             train_steps // 4,            # 25%
             train_steps // 2,            # 50%
             3 * train_steps // 4,        # 75%
-            train_steps - 1              # Final (100%)
+            train_steps - 1              # 100% (final)
         }
-        print(f"Checkpoint milestones: {sorted(checkpoint_steps)}")
+        print(f"Checkpoint milestones (will overwrite): {sorted(checkpoint_steps)}")
 
-    def save_checkpoint(step, name=None):
-        """Save checkpoint at the given step."""
+    def save_checkpoint(step):
+        """Save checkpoint at the given step, overwriting the previous one."""
         if not checkpoint_enabled or rank != 0:
             return
 
-        if name is None:
-            name = f"step_{step}.pt"
-
-        checkpoint_path = checkpoint_dir / name
+        checkpoint_path = checkpoint_dir / "latest.pt"
         checkpoint = {
             'step': step,
             'model_state_dict': model.module.state_dict() if cfg.train.DDP else model.state_dict(),
@@ -205,14 +210,16 @@ def main(cfg: DictConfig):
             'config': OmegaConf.to_container(cfg),
         }
         torch.save(checkpoint, checkpoint_path)
-        print(f"[Checkpoint] Saved checkpoint at step {step}: {checkpoint_path}")
+        phase = {
+            train_steps // 4: "25%",
+            train_steps // 2: "50%",
+            3 * train_steps // 4: "75%",
+            train_steps - 1: "100%"
+        }.get(step, f"step_{step}")
+        print(f"[Checkpoint] Saved at {phase} (step {step}): {checkpoint_path}")
 
     if rank == 0:
         print("Training process start!")
-
-    # Save initial checkpoint (step 0, before training)
-    if checkpoint_enabled and rank == 0 and 0 in checkpoint_steps:
-        save_checkpoint(0, "initial.pt")
 
     ############### Training Loop ###############
 
@@ -227,7 +234,8 @@ def main(cfg: DictConfig):
             val_loss = 0.0
             model.eval()
             val_iter = iter(val_loader)
-            print('Validating...')
+            if rank == 0:
+                print('Validating...')
             val_steps = cfg.train.eval_tokens // (cfg.train.test_batch_size * cfg.model.block_size * world_size)
             assert val_steps > 0, "eval_tokens too small compared to test_batch_size and block_size."
             with torch.no_grad():
@@ -245,8 +253,11 @@ def main(cfg: DictConfig):
                     val_loss = val_loss.item() / world_size
                     run.log({"Test Loss": val_loss}, step=step)
             else:
-                run.log({"Test Loss": val_loss}, step=step)
+                run.log({"Test Loss": val_loss.item()}, step=step)
             model.train()
+        
+        # Release temporary memory from validation
+        torch.cuda.empty_cache()
 
         for micro_step in range(cfg.train.gradient_accumulation_steps):
             inputs, targets = next(train_iter)
@@ -294,6 +305,7 @@ def main(cfg: DictConfig):
         # Perform monitoring if needed (BEFORE zero_grad and optimizer.step() to capture gradients)
         if monitor is not None:
             monitor.full_monitoring_step(model, optimizer_class, step)
+            torch.cuda.empty_cache()  # Release temporary memory from monitoring
         
         # Synchronize after monitoring to prevent ranks from diverging
         if cfg.train.DDP:
@@ -328,12 +340,9 @@ def main(cfg: DictConfig):
         if cfg.train.DDP:
             dist.barrier()
 
-        # Save checkpoint at milestone steps
-        if checkpoint_enabled and rank == 0 and step in checkpoint_steps and step != 0:
-            if step == cfg.train.train_steps - 1:
-                save_checkpoint(step, "final.pt")
-            else:
-                save_checkpoint(step)
+        # Save checkpoint at milestone steps (overwrites previous)
+        if checkpoint_enabled and rank == 0 and step in checkpoint_steps:
+            save_checkpoint(step)
 
         # Wait for the validation to finish
         if cfg.train.DDP:

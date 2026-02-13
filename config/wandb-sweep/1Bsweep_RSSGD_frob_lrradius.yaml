@@ -14,21 +14,25 @@ command:
   - --nproc_per_node=4
   - ${program}
   - 'dataset=openwebtext'
-  - 'model=gpt2'
+  - 'model=gpt2_1b'
+  - 'model.normalize_layer=True' 
   - 'optimizer=RSSGD'
-  - 'train.train_steps=3600' # should be 3600
-  - 'train.batch_size=64'
-  - 'train.wandb_project="123M|QWEN|Token3.77B|Tuned|bf16"' 
-  - 'dataset.dataset_path="/home/jasonjx/modded_nanogpt/data"' 
+  - 'train.train_steps=24000' # should be 3600
+  - 'train.batch_size=16' # should be 16
+  - 'train.gradient_accumulation_steps=16' # should be 16
+  - 'train.val_iters=2400'      # Validate every 2400 steps (10 validations over 24000 steps)
+  - 'train.test_batch_size=16'  # Match training batch_size for memory consistency
+  - 'train.wandb_project="1B|QWEN|Token25B|bf16"' 
+  - 'dataset.dataset_path="/home/jasonjx/data"' 
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'
   - 'train.use_bf16=True'
-  - 'train.monitor_interval=200' #should be 300
-  - 'model.normalize_layer=True' 
-  - 'train.warmup_steps=360' # should be 360
+  - 'train.monitor_interval=2400' # Monitor every 2400 steps (aligned with validation)
+  - 'train.warmup_steps=2400' 
   - 'train.warmup_factor=1e-3'
   - 'train.min_lr=1e-6'
+  - 'train.checkpoint.enabled=True'
   - ${args_no_hyphens}
 # —————————————————— This is the hyperparams for tuning ——————————————————
 
@@ -40,11 +44,11 @@ parameters:
   optimizer.constraint_type:
     values: ["frob"]
   optimizer.learning_rate:
-    values: [5e-3, 1e-2, 3e-2, 5e-2, 1e-1]
+    values: [0.01, 0.03, 0.05]
   optimizer.radius_scale:
-    values: [0.1, 0.5, 1.0, 2.0]
+    values: [1.0]
   train.global_clip_value:
     values: [0.0]
 
 name: RSSGD_Frobenius_radius|LRsweep
-project: 123M|QWEN|Token3.77B|Tuned|bf16
+project: 1B|QWEN|Token25B|bf16

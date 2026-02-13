@@ -19,7 +19,7 @@ command:
   - 'train.train_steps=3600' # should be 3600
   - 'train.batch_size=64'
   - 'train.wandb_project="123M|QWEN|Token3.77B|Tuned|bf16"' 
-  - 'dataset.dataset_path="/home/jasonjx/modded_nanogpt/data"' 
+  - 'dataset.dataset_path="/home/jasonjx/data"' 
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'
