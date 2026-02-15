@@ -173,5 +173,4 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
     for opt in optimizer.optimizers:
         lr_scheduler = get_lr_scheduler(opt, cfg, total_steps = total_steps)
         lr_scheduler_list.append(lr_scheduler)
-    print('There are {} optimizers'.format(len(optimizers_list)))
     return optimizer, lr_scheduler_list

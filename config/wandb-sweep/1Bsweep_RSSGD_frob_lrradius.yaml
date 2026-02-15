@@ -18,23 +18,22 @@ command:
   - 'model=gpt2_1b'
   - 'model.normalize_layer=True' 
   - 'optimizer=RSSGD'
-  - 'train.train_steps=24000' # should be 3600
-  - 'train.batch_size=32' # should be 16
+  - 'train.train_steps=16000' 
+  - 'train.batch_size=48' 
   - 'train.gradient_accumulation_steps=8' # should be 16
-  - 'train.val_iters=2400'      # Validate every 2400 steps (10 validations over 24000 steps)
-  - 'train.test_batch_size=32'  # Match training batch_size for memory consistency
+  - 'train.val_iters=1600'      # Validate every 2400 steps (10 validations over 24000 steps)
+  - 'train.test_batch_size=48'  # Match training batch_size for memory consistency
   - 'train.wandb_project="1B|QWEN|Token25B|bf16"'  
   - 'dataset.dataset_path="/home/jasonjx/data" ' # should be "/home/jasonjx/data" for 1B sweep
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'
   - 'train.use_bf16=True'
-  - 'train.monitor_interval=2400' # Monitor every 2400 steps (aligned with validation)
-  - 'train.warmup_steps=2400' 
+  - 'train.monitor_interval=1600' # Monitor every 2400 steps (aligned with validation)
+  - 'train.warmup_steps=1600' 
   - 'train.warmup_factor=1e-3'
   - 'train.min_lr=1e-6'
   - 'train.checkpoint.enabled=True'
-  - 'train.use_compile=True'
   - ${args_no_hyphens}
 # —————————————————— This is the hyperparams for tuning ——————————————————
 

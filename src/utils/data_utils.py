@@ -16,24 +16,44 @@ import pdb
 import tiktoken
 from tqdm import tqdm
 import random
+import time
 from torch.utils.data.distributed import DistributedSampler
 from torch import distributed as dist
 
 
 def load_train_test_loaders(cfg):
+    # Only rank 0 should prepare data; other ranks wait at barrier
+    if cfg.train.DDP and dist.is_initialized():
+        rank = dist.get_rank()
+    else:
+        rank = 0
+
     if 'shakespeare' in cfg.dataset.dataset_name:
-        if not os.path.exists(os.path.join(cfg.dataset.dataset_path, cfg.dataset.dataset_name, 'train.bin')):
+        if rank == 0 and not os.path.exists(os.path.join(cfg.dataset.dataset_path, cfg.dataset.dataset_name, 'train.bin')):
             prepare_shakespeare_dataset(cfg.dataset.dataset_name, cfg.dataset.dataset_path)
+        if cfg.train.DDP:
+            dist.barrier()
         with open(os.path.join(cfg.dataset.dataset_path, cfg.dataset.dataset_name, 'meta.pkl'), 'rb') as f:
             meta = pickle.load(f)
         OmegaConf.update(cfg, 'dataset.vocab_size', meta['vocab_size'])
     elif cfg.dataset.dataset_name == 'openwebtext':
-        if not os.path.exists(os.path.join(cfg.dataset.dataset_path, cfg.dataset.dataset_name, 'val.bin')):
-            prepare_openwedtext_dataset(cfg.dataset.dataset_name, cfg.dataset.dataset_path)
+        data_dir = os.path.join(cfg.dataset.dataset_path, cfg.dataset.dataset_name)
+        done_file = os.path.join(data_dir, '.prep_done')
+        if rank == 0:
+            if not os.path.exists(os.path.join(data_dir, 'val.bin')):
+                prepare_openwedtext_dataset(cfg.dataset.dataset_name, cfg.dataset.dataset_path)
+            # Signal that data is ready (idempotent if already exists)
+            if not os.path.exists(done_file):
+                with open(done_file, 'w') as f:
+                    f.write('done')
+        elif cfg.train.DDP:
+            # Poll for sentinel file — no NCCL timeout risk
+            while not os.path.exists(done_file):
+                time.sleep(30)
+        if cfg.train.DDP:
+            dist.barrier()  # Quick final sync — all ranks already past file check
     else:
         raise ValueError(f"Unexpected dataset_name: {cfg.dataset.dataset_name}")
-    if cfg.train.DDP:
-        dist.barrier()
     Train_Dataset = LanguageModelDataset(cfg.dataset.dataset_name, cfg.dataset.dataset_path, 
                                         'train', cfg.model.block_size, seed = cfg.train.seed)
     Test_Dataset = LanguageModelDataset(cfg.dataset.dataset_name, cfg.dataset.dataset_path, 'val', 
@@ -88,7 +108,8 @@ def prepare_openwedtext_dataset(dataset_name, data_path):
     file_path = os.path.join(data_path, dataset_name)
     os.makedirs(os.path.join(data_path, dataset_name), exist_ok=True)
     enc = tiktoken.get_encoding("gpt2")
-    dataset = load_dataset("openwebtext", num_proc = 8, trust_remote_code=True)
+    hf_cache_dir = os.path.join(data_path, ".hf_cache")
+    dataset = load_dataset("openwebtext", num_proc = 8, trust_remote_code=True, cache_dir=hf_cache_dir)
     split_dataset = dataset['train'].train_test_split(test_size = 0.0005, seed = 2357, shuffle = True)
     split_dataset['val'] = split_dataset.pop('test')
     def process(example):
@@ -206,4 +227,3 @@ def prepare_shakespeare_dataset(dataset_name, data_path):
 # vocab size: 65
 # train has 1003854 tokens
 # val has 111540 tokens
-

@@ -18,12 +18,12 @@ echo "Please enter the following parameters:"
 echo ""
 
 # Set environment variables
-export cuda_devices="6,7"
+export cuda_devices="0,1,2,3"
 export optimizer="muon"
 export wandb_project="debug"
-export dataset_path="/home/jasonjx/modded_nanogpt/data"
+export dataset_path="/mnt/disks/local/ka56_workspace/data"
 export dataset="openwebtext"
-export model="gpt2"
+export model="gpt2_1b"
 
 # Count number of GPUs
 gpu_count=$(echo $cuda_devices | tr ',' '\n' | wc -l)
@@ -57,7 +57,7 @@ echo "Working directory: $(pwd)"
 # Run training command
 echo ""
 echo "=== Starting Training ==="
-with-proxy python -m torch.distributed.run \
+OMP_NUM_THREADS=6 python -m torch.distributed.run \
 --standalone \
 --nproc_per_node=$gpu_count \
 main.py \
@@ -65,17 +65,19 @@ dataset=${dataset} \
 model=${model} \
 train.wandb_project=${wandb_project} \
 dataset.dataset_path=${dataset_path} \
-train.train_steps=2400 \
-train.batch_size=32 \
-train.warmup_steps=100 \
+train.train_steps=24 \
+train.batch_size=24 \
+train.warmup_steps=240 \
 train.warmup_factor=1e-3 \
 train.min_lr=1e-6 \
+train.gradient_accumulation_steps=4 \
 train.monitor_enabled=True \
 optimizer=${optimizer} \
-train.monitor_interval=20 \
+train.monitor_interval=200 \
 train.use_bf16=True \
+train.use_compile=True \
+train.checkpoint.save_dir="/mnt/disks/local/ka56_workspace/checkpoints" \
 model.normalize_layer=True \
-model.init='normal'
 
 echo ""
 echo "=== Training Completed ==="

@@ -5,7 +5,6 @@ from omegaconf import DictConfig, OmegaConf
 from pathlib import Path
 
 import torch
-import torch.nn as nn
 from src.utils.data_utils import load_train_test_loaders
 from src.utils.utils import *
 from src.utils.monitor_utils import TrainingMonitor
@@ -24,15 +23,38 @@ import warnings
 
 from torch.profiler import profile, record_function, ProfilerActivity, schedule, tensorboard_trace_handler
 
-def compute_global_gradient_metrics(model):
-    """Compute global gradient statistics for monitoring.
+# ============================================================================
+# Profiler Configuration — 在这里集中管理所有 profiler 相关参数
+# ============================================================================
+PROFILER_CONFIG = {
+    "wait": 3,       # 前 3 步不记录（让 CUDA cache、NCCL 等完成初始化）
+    "warmup": 2,     # 第 4-5 步 warmup（profiler 启动有额外开销，丢弃这些数据）
+    "active": 6,     # 第 6-11 步正式记录（这 6 步才是你真正要分析的）
+    "repeat": 1,     # 只记录一个 cycle
+    "log_dir": "/home/ka56/Manifold_Muon/logs/profiler",  # ← 改成你的路径
 
-    Returns:
-        dict with keys:
-        - gradient_rms_norm: RMS of all gradient elements
-        - gradient_variance: Variance of all gradient elements
-        - gradient_snr: Signal-to-Noise Ratio (RMS norm / sqrt(variance))
-    """
+    # ── Profiling 期间的功能开关 ──
+    # 建议用法：
+    #   第 1 次运行：全部 False，得到纯训练 baseline
+    #   第 2 次运行：打开 enable_validation，对比 validation 开销
+    #   第 3 次运行：打开 enable_grad_metrics，看 gradient 计算开销
+    "enable_validation": True,
+    "val_at_steps": [6],       # 在哪些 step 做 validation（放在 active 区间内才能被记录）
+
+    "enable_monitoring": True,   # TrainingMonitor（遍历参数，开销大）
+    "monitor_interval": 10,         # 每隔多少步记录一次监控指标（如果 enable_monitoring=True）
+    "enable_grad_metrics": True, # compute_global_gradient_metrics（遍历参数）
+    "enable_nan_detection": False, # NaN check
+}
+
+PROFILER_TOTAL_STEPS = (
+    PROFILER_CONFIG["wait"] + PROFILER_CONFIG["warmup"] + PROFILER_CONFIG["active"]
+)
+# ============================================================================
+
+
+def compute_global_gradient_metrics(model):
+    """Compute global gradient statistics for monitoring."""
     all_grads = []
     for param in model.parameters():
         if param.grad is not None:
@@ -41,10 +63,7 @@ def compute_global_gradient_metrics(model):
     if not all_grads:
         return None
 
-    # Concatenate all gradients into a single flat tensor
     flat_grads = torch.cat(all_grads)
-
-    # Compute metrics
     rms_norm = torch.sqrt(torch.mean(flat_grads ** 2)).item()
     variance = torch.var(flat_grads).item()
     snr = rms_norm / (math.sqrt(variance) + 1e-8)
@@ -58,10 +77,8 @@ def compute_global_gradient_metrics(model):
 @record
 @hydra.main(config_path="config", config_name="train_config", version_base="1.2")
 def main(cfg: DictConfig):
-    # Start DDP if required in training config
+    # ======================== DDP Setup ========================
     if cfg.train.DDP:
-        # Get local_rank from environment variable set by torchrun
-        # Initialize the process group
         local_rank = int(os.environ["LOCAL_RANK"])
         global_rank = int(os.environ["RANK"])
         world_size = int(os.environ["WORLD_SIZE"])
@@ -80,283 +97,302 @@ def main(cfg: DictConfig):
         world_size = 1
         device = torch.device(cfg.train.device)
 
-    # Wandb log in and initialization
+    constraint_type = getattr(cfg.optimizer, 'constraint_type', None)
+    radius_scale = getattr(cfg.optimizer, 'radius_scale', None)
+
+    # ======================== WandB Setup ========================
     if rank == 0:
         wandb.login(key='8617cedd3e7d7fb43dddae8a5012433c8ec64b05', relogin=True)
         timestamp = datetime.datetime.now().strftime("%m%d_%H%M")
-
-        # Set WandB directory to log files/wandb (relative path for portability)
         wandb_dir = Path(__file__).parent / "logs" / "wandb"
         wandb_dir.mkdir(parents=True, exist_ok=True)
-        constraint = cfg.optimizer.get('constraint_type', 'None')
         run = wandb.init(
-            entity = 'ParameterEfficient_Landing',
-            # project=f'Train {cfg.model.model_name} on {cfg.dataset.dataset_name}',
-            project=cfg.train.wandb_project,
-            # project='AdaShampoo',
-            name=f'{cfg.optimizer.optimizer_name}_constraint:{constraint}_lr:{cfg.optimizer.learning_rate}_Time:{timestamp}',
+            entity='ParameterEfficient_Landing',
+            project='profiler_debug',
+            name=f'{cfg.optimizer.optimizer_name}_{constraint_type}_lr:{cfg.optimizer.learning_rate}_radius:{radius_scale}_Time:{timestamp}',
             reinit=True,
             resume="never",
-            dir = str(wandb_dir),
+            dir=str(wandb_dir),
         )
         config_dict = OmegaConf.to_container(cfg, resolve=True)
         wandb.config.update(config_dict)
     else:
         run = None
 
+    # ======================== Model Setup ========================
     if cfg.train.randomlized == True:
-        # Set different seeds for different processes to ensure diversity
         seed_everything(cfg.train.seed + rank)
-    # Load the model and DDP model
     warnings.filterwarnings("ignore")
     model = get_LLM_network(cfg.model).to(device)
-    # Get constraint parameters from optimizer config (if specified)
-    constraint_type = getattr(cfg.optimizer, 'constraint_type', None)
-    radius_scale = getattr(cfg.optimizer, 'radius_scale', None)
-    qkv_split = getattr(cfg.optimizer, 'qkv_split', False)
-    model.init_weights(constraint_type=constraint_type, radius_scale=radius_scale, qkv_split=qkv_split)
-    # if rank == 0:
-    #     print_paramwise_parameters(model)
-    #     pdb.set_trace()
+    model.init_weights(constraint_type=constraint_type, radius_scale=radius_scale)
+    model = torch.compile(model)
+
     if rank == 0:
         print(f"[Rank {local_rank}] Model created. Parameter count: {sum(p.numel() for p in model.parameters()) / 1e6} M")
-    
+
     if cfg.train.DDP:
         model = DistributedDataParallel(model, device_ids=[local_rank])
-    
-    # Load the dataset and loss function
+
+    # ======================== Data & Optimizer ========================
     train_loader, val_loader = load_train_test_loaders(cfg)
     train_iter = iter(train_loader)
-    criterion = nn.CrossEntropyLoss(ignore_index=-1)
-    
-    # Don't need to do special initialization for Optimizer
     optimizer_class, lr_scheduler_list = get_optimizer_and_lr_scheduler(
-        model = model, cfg = cfg, total_steps=cfg.train.train_steps
+        model=model, cfg=cfg, total_steps=cfg.train.train_steps
     )
 
-    # Initialize training monitor
+    # ======================== Monitoring Initialization (可选) =======================
     monitor = None
-    if cfg.train.monitor_enabled:
-        monitor_interval = cfg.train.get('monitor_interval', 200)
+    if PROFILER_CONFIG["enable_monitoring"]:
+        monitor_interval = PROFILER_CONFIG["monitor_interval"]
         monitor = TrainingMonitor(monitor_interval=monitor_interval, rank=rank)
-        if rank == 0:
-            print(f"Initializing training monitor (interval={monitor_interval})...")
-            print("Registering activation hooks for monitoring...")
-            monitor.register_activation_hooks(model)
-            print("Registering QK logits hooks for monitoring...")
-            monitor.register_qk_logits_hooks(model)
 
-    # Initialize NaN detector (especially important when model.normalize=False)
-    enable_nan_detection = cfg.train.get('enable_nan_detection', True)
-    nan_detector = NaNDetector(enabled=enable_nan_detection, verbose=True, rank=rank)
-    if rank == 0 and enable_nan_detection:
-        print(f"NaN detection enabled. Will check for numerical instabilities during training.")
-        print(f"This is especially important when we remove layer normalization.")
-
-
-    if cfg.train.use_bf16 and rank == 0:
+    # ======================== Profiler Setup ========================
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    prof_log_dir = os.path.join(PROFILER_CONFIG["log_dir"], f"run_{timestamp}")
+    if rank == 0:
+        os.makedirs(prof_log_dir, exist_ok=True)
+        active_start = PROFILER_CONFIG['wait'] + PROFILER_CONFIG['warmup']
+        active_end = PROFILER_TOTAL_STEPS - 1
         print(f"\n{'='*80}")
-        print(f"Mixed Precision Training Enabled (BFloat16)")
+        print(f"  PROFILER MODE")
         print(f"{'='*80}")
-        print(f"  Autocast dtype: torch.bfloat16")
-        print(f"  Expected memory reduction: ~20-25%")
-        print(f"  Expected speedup: ~1.3-1.5x on A100/H100")
+        print(f"  Schedule: wait={PROFILER_CONFIG['wait']}, warmup={PROFILER_CONFIG['warmup']}, active={PROFILER_CONFIG['active']}")
+        print(f"  Active recording: step {active_start} ~ {active_end}")
+        print(f"  Log dir: {prof_log_dir}")
+        print(f"  Total steps: {PROFILER_TOTAL_STEPS}")
+        print(f"  ── Feature Switches ──")
+        if PROFILER_CONFIG['enable_validation']:
+            print(f"  Validation:     ON  (at steps {PROFILER_CONFIG['val_at_steps']})")
+        else:
+            print(f"  Validation:     OFF")
+        print(f"  Monitoring:     {'ON' if PROFILER_CONFIG['enable_monitoring'] else 'OFF'}")
+        print(f"  Grad metrics:   {'ON' if PROFILER_CONFIG['enable_grad_metrics'] else 'OFF'}")
+        print(f"  NaN detection:  {'ON' if PROFILER_CONFIG['enable_nan_detection'] else 'OFF'}")
         print(f"{'='*80}\n")
-    elif rank == 0:
-        print(f"Mixed precision training disabled (using FP32)")
 
-    # Initialize checkpoint saving
-    checkpoint_enabled = cfg.train.get('checkpoint', {}).get('enabled', False)
-    checkpoint_dir = None
-    checkpoint_steps = set()
-    if checkpoint_enabled and rank == 0:
-        # Create checkpoint directory with timestamp: {HH}_{DD}_{MM}
-        timestamp = datetime.datetime.now().strftime("%H_%d_%m")
-        checkpoint_base = cfg.train.checkpoint.get('save_dir', './checkpoints')
-        checkpoint_dir = Path(checkpoint_base) / timestamp
-        checkpoint_dir.mkdir(parents=True, exist_ok=True)
-        print(f"Checkpoint saving enabled. Directory: {checkpoint_dir}")
+    profiler_schedule = schedule(
+        wait=PROFILER_CONFIG["wait"],
+        warmup=PROFILER_CONFIG["warmup"],
+        active=PROFILER_CONFIG["active"],
+        repeat=PROFILER_CONFIG["repeat"],
+    )
 
-        # Calculate milestone steps (0%, 25%, 50%, 75%, 100%)
-        train_steps = cfg.train.train_steps
-        checkpoint_steps = {
-            0,                           # Initial (before training)
-            train_steps // 4,            # 25%
-            train_steps // 2,            # 50%
-            3 * train_steps // 4,        # 75%
-            train_steps - 1              # Final (100%)
-        }
-        print(f"Checkpoint milestones: {sorted(checkpoint_steps)}")
+    # ======================== Compile Warmup ========================
+    # torch.compile lazy-compiles on first call for each code path.
+    # Warm up both train & eval graphs so compilation doesn't pollute profiler traces.
+    if rank == 0:
+        print("Warming up torch.compile (train + eval graphs)...")
 
-    def save_checkpoint(step, name=None):
-        """Save checkpoint at the given step."""
-        if not checkpoint_enabled or rank != 0:
-            return
+    # Warmup: training graph
+    model.train()
+    warmup_inputs, warmup_targets = next(train_iter)
+    warmup_inputs, warmup_targets = warmup_inputs.to(device), warmup_targets.to(device)
+    with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
+        warmup_loss = model(warmup_inputs, targets=warmup_targets)
+    warmup_loss.backward()
+    optimizer_class.zero_grad(set_to_none=True)
+    del warmup_inputs, warmup_targets, warmup_loss
 
-        if name is None:
-            name = f"step_{step}.pt"
-
-        checkpoint_path = checkpoint_dir / name
-        checkpoint = {
-            'step': step,
-            'model_state_dict': model.module.state_dict() if cfg.train.DDP else model.state_dict(),
-            'optimizer_state_dict': optimizer_class.state_dict(),
-            'lr_schedulers': [sched.state_dict() for sched in lr_scheduler_list],
-            'config': OmegaConf.to_container(cfg),
-        }
-        torch.save(checkpoint, checkpoint_path)
-        print(f"[Checkpoint] Saved checkpoint at step {step}: {checkpoint_path}")
+    # Warmup: eval graph
+    if PROFILER_CONFIG["enable_validation"]:
+        if rank == 0:
+            print("Also warming up validation graph since validation is enabled...")
+        model.eval()
+        warmup_inputs, warmup_targets = next(iter(val_loader))
+        warmup_inputs, warmup_targets = warmup_inputs.to(device), warmup_targets.to(device)
+        with torch.no_grad():
+            with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
+                warmup_loss = model(warmup_inputs, targets=warmup_targets)
+        del warmup_inputs, warmup_targets, warmup_loss
+        model.train()
 
     if rank == 0:
-        print("Training process start!")
+        print("Compile warmup done.")
 
-    # Save initial checkpoint (step 0, before training)
-    if checkpoint_enabled and rank == 0 and 0 in checkpoint_steps:
-        save_checkpoint(0, "initial.pt")
-    # Define profiler:
-    profiler_schedule = schedule(wait=1, warmup=1, active=3, repeat=1)
-    prof_log_dir = "/u/kan1/Manifold_Muon/logs/profiler"
-    ############### Training Loop ###############
+    if cfg.train.DDP:
+        dist.barrier()
+
+    # ======================== Training Loop ========================
     with profile(
         activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
         schedule=profiler_schedule,
         on_trace_ready=tensorboard_trace_handler(prof_log_dir),
         record_shapes=True,
         profile_memory=True,
-        with_stack=True
+        with_stack=True,
     ) as prof:
-        val_list = [2,20,40]
-        for step in range(cfg.train.train_steps):
-            # print(f'The step is {step}')
-            last_step = (step == cfg.train.train_steps - 1)
+
+        for step in range(PROFILER_TOTAL_STEPS):
             model.train()
             loss_acc = 0
 
-                # Do the validation on multiple GPUs
-            if (step % cfg.train.val_iters == 0) or last_step:
-                val_loss = 0.0
-                model.eval()
-                val_iter = iter(val_loader)
-                print('Validating...')
-                val_steps = cfg.train.eval_tokens // (cfg.train.test_batch_size * cfg.model.block_size * world_size)
-                assert val_steps > 0, "eval_tokens too small compared to test_batch_size and block_size."
-                with torch.no_grad():
-                    with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
-                        for val_step in range(val_steps):
-                            inputs, targets = next(val_iter)
+            # ── Validation (由开关控制) ──
+            if (
+                PROFILER_CONFIG["enable_validation"]
+                and step in PROFILER_CONFIG["val_at_steps"]
+            ):
+                with record_function("## validation ##"):
+                    val_loss = 0.0
+                    model.eval()
+                    val_iter = iter(val_loader)
+                    val_steps = cfg.train.eval_tokens // (
+                        cfg.train.test_batch_size * cfg.model.block_size * world_size
+                    )
+                    if rank == 0:
+                        print(f'  [Val] step {step}, {val_steps} val steps')
+                    assert val_steps > 0
+                    with torch.no_grad():
+                        with torch.amp.autocast(
+                            device_type='cuda', dtype=torch.bfloat16,
+                            enabled=cfg.train.use_bf16
+                        ):
+                            for val_step in range(val_steps):
+                                inputs, targets = next(val_iter)
+                                inputs, targets = inputs.to(device), targets.to(device)
+                                loss = model(inputs, targets=targets)
+                                val_loss += loss.item() / val_steps
+                                del inputs, targets, loss
+                    if cfg.train.DDP:
+                        val_loss_tensor = torch.tensor(val_loss, device=device)
+                        dist.reduce(val_loss_tensor, dst=0)
+                        if rank == 0:
+                            val_loss = val_loss_tensor.item() / world_size
+                    model.train()
+
+            # ── Training Step ──
+            with record_function("## training_step ##"):
+
+                # === Gradient Accumulation ===
+                for micro_step in range(cfg.train.gradient_accumulation_steps):
+                    with record_function(f"micro_step_{micro_step}"):
+
+                        with record_function("data_loading"):
+                            inputs, targets = next(train_iter)
                             inputs, targets = inputs.to(device), targets.to(device)
-                            outputs = model(inputs)
-                            loss = criterion(outputs.view(-1, outputs.size(-1)), targets.view(-1))
-                            val_loss += loss / val_steps
-                            del inputs, targets, outputs, loss
+
+                        if cfg.train.DDP:
+                            model.require_backward_grad_sync = (
+                                micro_step == cfg.train.gradient_accumulation_steps - 1
+                            )
+
+                        with record_function("forward"):
+                            with torch.amp.autocast(
+                                device_type='cuda', dtype=torch.bfloat16,
+                                enabled=cfg.train.use_bf16
+                            ):
+                                loss = model(inputs, targets=targets)
+
+                        loss = loss / cfg.train.gradient_accumulation_steps
+
+                        if PROFILER_CONFIG["enable_nan_detection"]:
+                            if torch.isnan(loss).any() or torch.isinf(loss).any():
+                                if rank == 0:
+                                    print(f"NaN/Inf at step {step}, micro_step {micro_step}")
+                                sys.exit(1)
+
+                        loss_acc += loss.detach()
+
+                        with record_function("backward"):
+                            loss.backward()
+
+                should_monitor_step = (monitor is not None and monitor.should_monitor(step) and step != 0)
+                if should_monitor_step:
+                    monitor_inputs = inputs.detach()
+                    monitor_targets = targets.detach()
+
+                del inputs, targets, loss
+
+                # === Grad clip ===
+                with record_function("grad_clip"):
+                    if cfg.train.global_clip_value != 0.0:
+                        torch.nn.utils.clip_grad_norm_(
+                            model.parameters(), cfg.train.global_clip_value
+                        )
+
+                # === Grad metrics (可选) ===
+                if PROFILER_CONFIG["enable_grad_metrics"] and rank == 0:
+                    with record_function("grad_metrics"):
+                        grad_metrics = compute_global_gradient_metrics(model)
+
+                # Perform monitoring: separate read-only forward through raw uncompiled model
+                # Training forward/backward already ran through DDP(compiled(orig)) above.
+                # Hooks on _orig_mod capture activations; param.grad is read from the DDP model.
+                if should_monitor_step:
+                    print(f"  [Monitor] step {step}: Starting monitoring forward pass...")
+                    raw_model = model.module._orig_mod if cfg.train.DDP else model._orig_mod
+                    monitor.register_monitoring_hooks(raw_model)
+                    with torch.no_grad():
+                        with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
+                            raw_model(monitor_inputs, targets=monitor_targets)
+                    del monitor_inputs, monitor_targets
+                    monitor.full_monitoring_step(model, optimizer_class, step)
+                    monitor.unregister_monitoring_hooks()
+                    torch.cuda.empty_cache()
+
+
                 if cfg.train.DDP:
-                    dist.reduce(val_loss, dst=0)
-                    if rank == 0:
-                        val_loss = val_loss.item() / world_size
-                        run.log({"Test Loss": val_loss}, step=step)
-                else:
-                    run.log({"Test Loss": val_loss}, step=step)
-                model.train()
+                    dist.barrier()
 
-            for micro_step in range(cfg.train.gradient_accumulation_steps):
-                inputs, targets = next(train_iter)
-                inputs, targets = inputs.to(device), targets.to(device)
+                # === Optimizer ===
+                with record_function("optimizer_step"):
+                    optimizer_class.step()
 
-                if cfg.train.DDP:
-                    model.require_backward_grad_sync = (micro_step == cfg.train.gradient_accumulation_steps - 1)
+                with record_function("zero_grad"):
+                    optimizer_class.zero_grad(set_to_none=True)
 
-                # Forward pass with mixed precision
-                with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
-                    outputs = model(inputs)
-                    loss = criterion(outputs.view(-1,outputs.size(-1)), targets.view(-1))
+                with record_function("lr_scheduler_step"):
+                    for lr_scheduler in lr_scheduler_list:
+                        lr_scheduler.step()
 
-                # Scale loss for gradient accumulation
-                loss = loss / cfg.train.gradient_accumulation_steps
-
-                # Basic NaN check (only if enabled)
-                if nan_detector.enabled and (torch.isnan(loss).any() or torch.isinf(loss).any()):
-                    if rank == 0:
-                        print(f"NaN/Inf detected at step {step}, micro_step {micro_step}")
-                    sys.exit(1)
-
-                loss_acc += loss.detach()
-
-                # Backward pass
-                loss.backward()
-
-            del inputs, targets, outputs, loss
-
-            # Gradient clipping
-            if cfg.train.global_clip_value != 0.0:
-                torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
-            
-            # Compute and log global gradient metrics (after clipping, before optimizer step)
-            if rank == 0:
-                grad_metrics = compute_global_gradient_metrics(model)
-                if grad_metrics is not None:
-                    run.log({
-                        "gradient_rms_norm": grad_metrics['gradient_rms_norm'],
-                        "gradient_variance": grad_metrics['gradient_variance'],
-                        "gradient_snr": grad_metrics['gradient_snr']
-                    }, step=step)
-
-
-            # Perform monitoring if needed (BEFORE zero_grad and optimizer.step() to capture gradients)
-            if monitor is not None:
-                monitor.full_monitoring_step(model, optimizer_class, step)
-            
-            # Synchronize after monitoring to prevent ranks from diverging
-            if cfg.train.DDP:
-                dist.barrier()
-
-            # Optimizer step
-            optimizer_class.step()
-
-
-            optimizer_class.zero_grad(set_to_none=True)
-            for lr_scheduler in lr_scheduler_list:
-                lr_scheduler.step()
-            
-            
+            # ── Logging ──
             if cfg.train.DDP:
                 reduced_loss = loss_acc.clone()
-                dist.reduce(reduced_loss, dst = 0)
+                dist.reduce(reduced_loss, dst=0)
                 if rank == 0:
                     loss_item = reduced_loss.item() / world_size
             else:
                 loss_item = loss_acc.item()
+
             if rank == 0:
-                if cfg.train.verbose and (step + 1) % (cfg.train.train_verbose_step) == 0:
-                    print(f'\r[{cfg.optimizer.optimizer_name}] Step: {step + 1}, '
-                        f'step_loss: {loss_item:.3f}, ', 
-                        end='\r\n', flush=True)
-                lr_list = []
-                for optimizer in optimizer_class.optimizers:
-                    lr_list.append(optimizer.param_groups[0]['lr'])
-                # run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]}, step=step)
-                run.log({"Train Step Loss": loss_item, "learning rate": lr_list[1]}, step=step)
-            if cfg.train.DDP:
-                dist.barrier()
-
-            # Save checkpoint at milestone steps
-            if checkpoint_enabled and rank == 0 and step in checkpoint_steps and step != 0:
-                if step == cfg.train.train_steps - 1:
-                    save_checkpoint(step, "final.pt")
+                active_start = PROFILER_CONFIG["wait"] + PROFILER_CONFIG["warmup"]
+                if step < PROFILER_CONFIG["wait"]:
+                    status = "WAIT"
+                elif step < active_start:
+                    status = "WARMUP"
                 else:
-                    save_checkpoint(step)
+                    status = "ACTIVE"
+                val_marker = " [+val]" if (
+                    PROFILER_CONFIG["enable_validation"]
+                    and step in PROFILER_CONFIG["val_at_steps"]
+                ) else ""
+                print(
+                    f'[Profiler] Step {step:>2d} [{status:>6s}]  loss: {loss_item:.3f}{val_marker}',
+                    flush=True,
+                )
 
-            # Wait for the validation to finish
             if cfg.train.DDP:
                 dist.barrier()
 
-        # Cleanup monitoring hooks
-        if monitor is not None and rank == 0:
-            print("Cleaning up monitoring hooks...")
-            monitor.cleanup_hooks()
+            prof.step()
 
-        # Wait for all processes to finish monitoring cleanup
-        if cfg.train.DDP:
-            dist.barrier()
+    # ======================== Cleanup ========================
+    if monitor is not None and rank == 0:
+        print("Cleaning up monitoring hooks...")
+        monitor.cleanup_hooks()
+
+    if rank == 0:
+        print(f"\n{'='*80}")
+        print(f"  Profiler finished! Trace saved to:")
+        print(f"  {prof_log_dir}")
+        print(f"")
+        print(f"  To view results:")
+        print(f"  tensorboard --logdir={prof_log_dir}")
+        print(f"  Then open http://localhost:6006/#pytorch_profiler")
+        print(f"{'='*80}")
+
+    if cfg.train.DDP:
+        dist.barrier()
+        dist.destroy_process_group()
 
 
 if __name__ == "__main__":

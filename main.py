@@ -1,22 +1,5 @@
 import sys
 import os
-
-# Triton compatibility patch for PyTorch 2.7.0 dev + Triton 3.6.0
-# PyTorch expects triton.compiler.compiler.triton_key() but some Triton versions don't have it
-def _patch_triton_key():
-    try:
-        from triton.compiler import compiler as triton_compiler
-        if not hasattr(triton_compiler, 'triton_key'):
-            import triton
-            # Create a triton_key function that returns version info for cache invalidation
-            def triton_key():
-                return f"triton-{triton.__version__}"
-            triton_compiler.triton_key = triton_key
-    except ImportError:
-        pass  # Triton not installed, nothing to patch
-
-_patch_triton_key()
-
 import hydra
 from omegaconf import DictConfig, OmegaConf
 from pathlib import Path
@@ -41,8 +24,6 @@ import warnings
 
 from torch.profiler import profile, record_function, ProfilerActivity
 
-# Enable cudnn benchmark for faster convolutions and matmuls
-torch.backends.cudnn.benchmark = True
 
 def compute_global_gradient_metrics(model):
     """Compute global gradient statistics for monitoring.
@@ -78,6 +59,7 @@ def compute_global_gradient_metrics(model):
         'gradient_snr': snr
     }
 
+
 @record
 @hydra.main(config_path="config", config_name="train_config", version_base="1.2")
 def main(cfg: DictConfig):
@@ -104,6 +86,8 @@ def main(cfg: DictConfig):
         device = torch.device(cfg.train.device)
 
     # Wandb log in and initialization
+    constraint = cfg.optimizer.get('constraint_type', None)
+    radius_scale = cfg.optimizer.get('radius_scale', None)
     if rank == 0:
         wandb.login(key='8617cedd3e7d7fb43dddae8a5012433c8ec64b05', relogin=True)
         timestamp = datetime.datetime.now().strftime("%m%d_%H%M")
@@ -111,13 +95,13 @@ def main(cfg: DictConfig):
         # Set WandB directory to log files/wandb (relative path for portability)
         wandb_dir = Path(__file__).parent / "logs" / "wandb"
         wandb_dir.mkdir(parents=True, exist_ok=True)
-        constraint = cfg.optimizer.get('constraint_type', 'None')
+
         run = wandb.init(
             entity = 'ParameterEfficient_Landing',
             # project=f'Train {cfg.model.model_name} on {cfg.dataset.dataset_name}',
             project=cfg.train.wandb_project,
             # project='AdaShampoo',
-            name=f'{cfg.optimizer.optimizer_name}_{constraint}_lr:{cfg.optimizer.learning_rate}_r:{cfg.optimizer.radius_scale}_Time:{timestamp}',
+            name=f'{cfg.optimizer.optimizer_name}_{constraint}_lr:{cfg.optimizer.learning_rate}_c:{radius_scale}_Time:{timestamp}',
             reinit=True,
             resume="never",
             dir = str(wandb_dir),
@@ -134,30 +118,21 @@ def main(cfg: DictConfig):
     warnings.filterwarnings("ignore")
     model = get_LLM_network(cfg.model).to(device)
     # Get constraint parameters from optimizer config (if specified)
-    constraint_type = getattr(cfg.optimizer, 'constraint_type', None)
-    radius_scale = getattr(cfg.optimizer, 'radius_scale', None)
-    qkv_split = getattr(cfg.optimizer, 'qkv_split', False)
-    model.init_weights(constraint_type=constraint_type, radius_scale=radius_scale, qkv_split=qkv_split)
+    model.init_weights(constraint_type=constraint, radius_scale=radius_scale)
     # if rank == 0:
     #     print_paramwise_parameters(model)
     #     pdb.set_trace()
     if rank == 0:
         print(f"[Rank {local_rank}] Model created. Parameter count: {sum(p.numel() for p in model.parameters()) / 1e6} M")
-    
-    if cfg.train.DDP:
-      print(f"[Rank {rank}] About to initialize DDP...")
-      import sys; sys.stdout.flush()
 
-    # Apply torch.compile for faster execution (before DDP wrapping)
-    if cfg.train.get('use_compile', True):
-        # Use "default" mode when monitoring is enabled to avoid CUDA graph conflicts
-        # (reduce-overhead mode uses CUDA Graphs which can overwrite captured tensor memory)
-        compile_mode = "default" if cfg.train.monitor_enabled else "reduce-overhead"
-        if rank == 0:
-            print(f"Compiling model with torch.compile (mode={compile_mode})...")
-        model = torch.compile(model, mode=compile_mode)
+    # Compile model for faster training (forward + loss fused into one graph)
+    model = torch.compile(model)
 
-    if cfg.train.DDP:
+    if cfg.train.DDP:                                                                                                   
+      print(f"[Rank {rank}] About to initialize DDP...")                                                              
+      import sys; sys.stdout.flush()                                                                                  
+                                                                                                                      
+    if cfg.train.DDP:                                                                                                   
         model = DistributedDataParallel(model, device_ids=[local_rank])                                                 
                                                                                                                         
     if cfg.train.DDP:                                                                                                   
@@ -166,7 +141,6 @@ def main(cfg: DictConfig):
     # Load the dataset and loss function
     train_loader, val_loader = load_train_test_loaders(cfg)
     train_iter = iter(train_loader)
-    criterion = nn.CrossEntropyLoss(ignore_index=-1)
     
     # Don't need to do special initialization for Optimizer
     optimizer_class, lr_scheduler_list = get_optimizer_and_lr_scheduler(
@@ -180,13 +154,9 @@ def main(cfg: DictConfig):
         monitor = TrainingMonitor(monitor_interval=monitor_interval, rank=rank)
         if rank == 0:
             print(f"Initializing training monitor (interval={monitor_interval})...")
-            print("Registering activation hooks for monitoring...")
-            monitor.register_activation_hooks(model)
-            print("Registering QK logits hooks for monitoring...")
-            monitor.register_qk_logits_hooks(model)
 
     # Initialize NaN detector (especially important when model.normalize=False)
-    enable_nan_detection = cfg.train.get('enable_nan_detection', True)
+    enable_nan_detection = cfg.train.get('enable_nan_detection', False)
     nan_detector = NaNDetector(enabled=enable_nan_detection, verbose=True, rank=rank)
     if rank == 0 and enable_nan_detection:
         print(f"NaN detection enabled. Will check for numerical instabilities during training.")
@@ -209,28 +179,33 @@ def main(cfg: DictConfig):
     checkpoint_dir = None
     checkpoint_steps = set()
     if checkpoint_enabled and rank == 0:
-        # Use fixed directory (no timestamp) - single file will be overwritten
-        checkpoint_dir = Path("./checkpoint")
+        # Create checkpoint directory with timestamp: {HH}_{DD}_{MM}
+        timestamp = datetime.datetime.now().strftime("%H_%d_%m")
+        checkpoint_base = cfg.train.checkpoint.get('save_dir', './checkpoints')
+        checkpoint_dir = Path(checkpoint_base) / timestamp
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
         print(f"Checkpoint saving enabled. Directory: {checkpoint_dir}")
-        print(f"Note: Only one checkpoint file (latest.pt) will be kept, overwriting at each phase.")
 
-        # 4 phase milestones: 25%, 50%, 75%, 100%
+        # Calculate milestone steps (0%, 25%, 50%, 75%, 100%)
         train_steps = cfg.train.train_steps
         checkpoint_steps = {
+            0,                           # Initial (before training)
             train_steps // 4,            # 25%
             train_steps // 2,            # 50%
             3 * train_steps // 4,        # 75%
-            train_steps - 1              # 100% (final)
+            train_steps - 1              # Final (100%)
         }
-        print(f"Checkpoint milestones (will overwrite): {sorted(checkpoint_steps)}")
+        print(f"Checkpoint milestones: {sorted(checkpoint_steps)}")
 
-    def save_checkpoint(step):
-        """Save checkpoint at the given step, overwriting the previous one."""
+    def save_checkpoint(step, name=None):
+        """Save checkpoint at the given step."""
         if not checkpoint_enabled or rank != 0:
             return
 
-        checkpoint_path = checkpoint_dir / "latest.pt"
+        if name is None:
+            name = f"step_{step}.pt"
+
+        checkpoint_path = checkpoint_dir / name
         checkpoint = {
             'step': step,
             'model_state_dict': model.module.state_dict() if cfg.train.DDP else model.state_dict(),
@@ -239,16 +214,14 @@ def main(cfg: DictConfig):
             'config': OmegaConf.to_container(cfg),
         }
         torch.save(checkpoint, checkpoint_path)
-        phase = {
-            train_steps // 4: "25%",
-            train_steps // 2: "50%",
-            3 * train_steps // 4: "75%",
-            train_steps - 1: "100%"
-        }.get(step, f"step_{step}")
-        print(f"[Checkpoint] Saved at {phase} (step {step}): {checkpoint_path}")
+        print(f"[Checkpoint] Saved checkpoint at step {step}: {checkpoint_path}")
 
     if rank == 0:
         print("Training process start!")
+
+    # Save initial checkpoint (step 0, before training)
+    if checkpoint_enabled and rank == 0 and 0 in checkpoint_steps:
+        save_checkpoint(0, "initial.pt")
 
     ############### Training Loop ###############
 
@@ -265,37 +238,42 @@ def main(cfg: DictConfig):
             val_iter = iter(val_loader)
             if rank == 0:
                 print('Validating...')
-            val_steps = cfg.train.eval_tokens // (cfg.train.test_batch_size * cfg.model.block_size * world_size)
+            # val_steps = cfg.train.eval_tokens // (cfg.train.test_batch_size * cfg.model.block_size * world_size)
+            val_steps = cfg.train.val_steps
             assert val_steps > 0, "eval_tokens too small compared to test_batch_size and block_size."
             with torch.no_grad():
                 with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
                     for val_step in range(val_steps):
                         inputs, targets = next(val_iter)
                         inputs, targets = inputs.to(device), targets.to(device)
-                        outputs = model(inputs)
-                        loss = criterion(outputs.view(-1, outputs.size(-1)), targets.view(-1))
-                        val_loss += loss / val_steps
-                        del inputs, targets, outputs, loss
+                        loss = model(inputs, targets=targets)
+                        val_loss += loss.item() / val_steps
+                        del inputs, targets, loss
             if cfg.train.DDP:
-                dist.reduce(val_loss, dst=0)
+                val_loss_tensor = torch.tensor(val_loss, device=device)
+                dist.reduce(val_loss_tensor, dst=0)
                 if rank == 0:
-                    val_loss = val_loss.item() / world_size
+                    val_loss = val_loss_tensor.item() / world_size
                     run.log({"Test Loss": val_loss}, step=step)
             else:
                 run.log({"Test Loss": val_loss.item()}, step=step)
             model.train()
 
+        # Release temporary memory from validation
+        torch.cuda.empty_cache()
+
+        # Determine if this is a monitoring step
+        should_monitor_step = (monitor is not None and monitor.should_monitor(step))
+
         for micro_step in range(cfg.train.gradient_accumulation_steps):
             inputs, targets = next(train_iter)
             inputs, targets = inputs.to(device), targets.to(device)
-
             if cfg.train.DDP:
                 model.require_backward_grad_sync = (micro_step == cfg.train.gradient_accumulation_steps - 1)
 
             # Forward pass with mixed precision
             with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
-                outputs = model(inputs)
-                loss = criterion(outputs.view(-1,outputs.size(-1)), targets.view(-1))
+                loss = model(inputs, targets=targets)
 
             # Scale loss for gradient accumulation
             loss = loss / cfg.train.gradient_accumulation_steps
@@ -311,15 +289,18 @@ def main(cfg: DictConfig):
             # Backward pass
             loss.backward()
 
-        del inputs, targets, outputs, loss
+        if should_monitor_step:
+            monitor_inputs = inputs.detach()
+            monitor_targets = targets.detach()
+
+        del inputs, targets, loss
 
         # Gradient clipping
         if cfg.train.global_clip_value != 0.0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
-        
+
         # Compute and log global gradient metrics (after clipping, before optimizer step)
-        # Only compute every 10 steps to reduce overhead
-        if rank == 0 and step % 10 == 0:
+        if rank == 0:
             grad_metrics = compute_global_gradient_metrics(model)
             if grad_metrics is not None:
                 run.log({
@@ -328,10 +309,19 @@ def main(cfg: DictConfig):
                     "gradient_snr": grad_metrics['gradient_snr']
                 }, step=step)
 
-
-        # Perform monitoring if needed (BEFORE zero_grad and optimizer.step() to capture gradients)
-        if monitor is not None:
+        # Perform monitoring: separate read-only forward through raw uncompiled model
+        # Training forward/backward already ran through DDP(compiled(orig)) above.
+        # Hooks on _orig_mod capture activations; param.grad is read from the DDP model.
+        if should_monitor_step:
+            raw_model = model.module._orig_mod if cfg.train.DDP else model._orig_mod
+            monitor.register_monitoring_hooks(raw_model)
+            with torch.no_grad():
+                with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
+                    raw_model(monitor_inputs, targets=monitor_targets)
+            del monitor_inputs, monitor_targets
             monitor.full_monitoring_step(model, optimizer_class, step)
+            monitor.unregister_monitoring_hooks()
+            torch.cuda.empty_cache()
 
         # Synchronize after monitoring to prevent ranks from diverging
         if cfg.train.DDP:
@@ -361,12 +351,20 @@ def main(cfg: DictConfig):
             lr_list = []
             for optimizer in optimizer_class.optimizers:
                 lr_list.append(optimizer.param_groups[0]['lr'])
-            # run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]}, step=step)
-            run.log({"Train Step Loss": loss_item, "learning rate": lr_list[1]}, step=step)
+            run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]}, step=step)
+        if cfg.train.DDP:
+            dist.barrier()
 
-        # Save checkpoint at milestone steps (overwrites previous)
-        if checkpoint_enabled and rank == 0 and step in checkpoint_steps:
-            save_checkpoint(step)
+        # Save checkpoint at milestone steps
+        if checkpoint_enabled and rank == 0 and step in checkpoint_steps and step != 0:
+            if step == cfg.train.train_steps - 1:
+                save_checkpoint(step, "final.pt")
+            else:
+                save_checkpoint(step)
+
+        # Wait for the validation to finish
+        if cfg.train.DDP:
+            dist.barrier()
 
     # Cleanup monitoring hooks
     if monitor is not None and rank == 0:
