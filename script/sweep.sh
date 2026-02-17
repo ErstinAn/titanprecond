@@ -11,13 +11,13 @@
 # - Number of sweep runs (default: 3)
 
 # Set environment variables
-export cuda_devices="2,5,6,7"
-export wandb_project="SwiGLUNanoChat|Token2.5B|Tuned|bf16"
-export dataset_path="/home/jasonjx/modded_nanogpt/data"
+export cuda_devices="0,1,2,3"
+export wandb_project="1B|QWEN|Token25B|bf16"
+export dataset_path="/mnt/disks/local/ka56_workspace/data" # should be "/home/jasonjx/data" for 1B sweep
 export dataset="openwebtext"
-export model="gpt2"
-export sweep_config="/home/jasonjx/Manifold_Muon/config/wandb-sweep/sweep-ProjectedMuon_radius.yaml"
-export sweep_count=16
+export model="gpt2_1b"
+export sweep_config="/home/ka56/Manifold_Muon/config/wandb-sweep/1Bsweep_Muon_lr.yaml"
+export sweep_count=3
 
 # Count number of GPUs
 gpu_count=$(echo $cuda_devices | tr ',' '\n' | wc -l)
@@ -45,7 +45,7 @@ cd "$SCRIPT_DIR/.."
 
 echo "Working directory: $(pwd)"
 
-with-proxy wandb login 8617cedd3e7d7fb43dddae8a5012433c8ec64b05
+wandb login 8617cedd3e7d7fb43dddae8a5012433c8ec64b05
 
 # Export variables for Python script
 export SWEEP_CONFIG="$sweep_config"
@@ -56,7 +56,7 @@ export GPU_COUNT="$gpu_count"
 echo ""
 echo "=== Starting WandB Sweep ==="
 
-with-proxy python << EOF
+python << EOF
 import os
 import yaml  # Use PyYAML instead of OmegaConf to avoid resolving WandB variables like \${args_no_hyphens}
 import wandb

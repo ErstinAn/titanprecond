@@ -14,24 +14,23 @@ command:
   - --nproc_per_node=4
   - ${program}
   - 'dataset=openwebtext'
-  - 'model=gpt2_1b'
-  - 'model.normalize_layer=True' 
+  - 'model=gpt2_355M'
   - 'optimizer=muon'
-  - 'train.train_steps=24000' # should be 3600
-  - 'train.batch_size=32' # should be 16
-  - 'train.gradient_accumulation_steps=8' # should be 16
-  - 'train.val_iters=2400'      # Validate every 2400 steps (10 validations over 24000 steps)
-  - 'train.test_batch_size=32'  # Match training batch_size for memory consistency
-  - 'train.wandb_project="1B|QWEN|Token25B|bf16"' 
+  - 'train.train_steps=16500' 
+  - 'train.batch_size=128' # should be 16
+  - 'train.gradient_accumulation_steps=1' # should be 16
+  - 'train.val_iters=1650'      # Validate every 2400 steps (10 validations over 24000 steps)
+  - 'train.test_batch_size=128'  # Match training batch_size for memory consistency
+  - 'train.wandb_project="355M|QWEN|Token8.7B|bf16"' 
   - 'dataset.dataset_path="/home/jasonjx/data"' 
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'
   - 'train.use_bf16=True'
-  - 'train.monitor_interval=2400' # Monitor every 2400 steps (aligned with validation)
-  - 'train.warmup_steps=2400' 
+  - 'train.monitor_interval=1650' # Monitor every 2400 steps (aligned with validation)
+  - 'train.warmup_steps=1650' 
   - 'train.warmup_factor=1e-3'
-  - 'train.min_lr=1e-6'
+  - 'train.min_lr_ratio=0.02'
   - 'train.checkpoint.enabled=True'
   - ${args_no_hyphens}
 # —————————————————— This is the hyperparams for tuning ——————————————————
@@ -41,10 +40,16 @@ metric:
   goal: minimize
 
 parameters:
+  model.normalize_layer:
+    values: ["pre-norm"]
+  model.QK_norm:
+    values: [False]
   optimizer.learning_rate:
-    values: [0.01, 0.03, 0.05]
+    values: [0.005, 0.01, 0.03]
+  model.n_kv_head:
+    values: [8]
   train.global_clip_value:
     values: [0.0]
 
 name: Muon_LRsweep
-project: 1B|QWEN|Token25B|bf16
+project: 355M|QWEN|Token8.7B|bf16

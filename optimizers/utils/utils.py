@@ -89,7 +89,7 @@ def get_lr_scheduler(optimizer, cfg, total_steps):
         warmupscheduler = scheduler.LinearLR(optimizer, start_factor=warmup_start_factor, end_factor=1.0, total_iters=warmup_steps)
     else:
         warmupscheduler = None
-    lr_scheduler = scheduler.CosineAnnealingLR(optimizer, T_max = (total_steps - warmup_steps), eta_min = cfg.train.min_lr)
+    lr_scheduler = scheduler.CosineAnnealingLR(optimizer, T_max = (total_steps - warmup_steps), eta_min = cfg.train.min_lr_ratio * cfg.optimizer.learning_rate)
     if warmupscheduler is not None:
         lr_scheduler = scheduler.SequentialLR(
             optimizer,
@@ -99,11 +99,13 @@ def get_lr_scheduler(optimizer, cfg, total_steps):
     return lr_scheduler
 
 def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
-    matrix_params, matrix_names, RMSNorm_params, emb_params, lm_head_params = model.module.get_parameter_groups()
+    matrix_params, matrix_names, RMSNorm_params,RMSNorm_names,emb_params, embedding_names, lm_head_params = model.module.get_parameter_groups()
     if lm_head_params is None:
         col_norm_params = emb_params + RMSNorm_params
+        col_norm_names = embedding_names + RMSNorm_names
     else:
         col_norm_params = emb_params + lm_head_params + RMSNorm_params
+        col_norm_names = embedding_names + ['lm_head'] + RMSNorm_names
     # This is only for debugging
     # matrix_params = matrix_params + lm_head_params
     # for name, param in model.named_parameters():
@@ -131,13 +133,18 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
     #     )
     #     optimizers_list.append(output_optimizer)
     # else:
-    col_optimizer = torch.optim.AdamW(
-        col_norm_params,
-        lr = cfg.optimizer.learning_rate,
-        betas=(0.9, 0.95),
-        weight_decay=0.0,
-        eps=1e-8,
-    )
+    if cfg.optimizer.optimizer_name == 'adamw':
+        col_optimizer = torch.optim.AdamW(
+            col_norm_params,
+            lr = cfg.optimizer.learning_rate,
+            betas=(cfg.optimizer.beta1, cfg.optimizer.beta2),
+            weight_decay=0.0,
+            eps=cfg.optimizer.eps,
+        )
+    else:
+        module = import_module(f'optimizers.{cfg.optimizer.optimizer_name}')
+        optimizer_class = getattr(module, cfg.optimizer.optimizer_name)
+        col_optimizer = optimizer_class(col_norm_params, col_norm_names, cfg)
     optimizers_list.append(col_optimizer)
 
     if matrix_params:
@@ -173,4 +180,5 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
     for opt in optimizer.optimizers:
         lr_scheduler = get_lr_scheduler(opt, cfg, total_steps = total_steps)
         lr_scheduler_list.append(lr_scheduler)
+    print('There are {} optimizers'.format(len(optimizers_list)))
     return optimizer, lr_scheduler_list

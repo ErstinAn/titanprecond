@@ -140,14 +140,18 @@ class Block(nn.Module):
         self.attn = CausalSelfAttention(config, layer_idx)
         self.mlp = MLP(config)
         self.normalize_layer = config.normalize_layer
-        if self.normalize_layer:
-            self.norm = nn.RMSNorm(config.n_embd, eps=1e-6)
+        if self.normalize_layer in ("pre-norm", "post-norm"):
+            self.attn_norm = nn.RMSNorm(config.n_embd, eps=1e-6)
+            self.mlp_norm = nn.RMSNorm(config.n_embd, eps=1e-6)
 
     def forward(self, x, cos_sin, kv_cache):
-        if self.normalize_layer:
-            x = x + self.attn(self.norm(x), cos_sin, kv_cache)
-            x = x + self.mlp(self.norm(x))
-        else:
+        if self.normalize_layer == "pre-norm":
+            x = x + self.attn(self.attn_norm(x), cos_sin, kv_cache)
+            x = x + self.mlp(self.mlp_norm(x))
+        elif self.normalize_layer == "post-norm":
+            x = self.attn_norm(x + self.attn(x, cos_sin, kv_cache))
+            x = self.mlp_norm(x + self.mlp(x))
+        else:  # "no-norm"
             x = x + self.attn(x, cos_sin, kv_cache)
             x = x + self.mlp(x)
         return x
@@ -166,7 +170,7 @@ class GPT(nn.Module):
             "h": nn.ModuleList([Block(config, layer_idx) for layer_idx in range(config.n_layers)]),
         })
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
-        self.norm = nn.RMSNorm(config.n_embd, eps=1e-6) if config.normalize_layer else None
+        self.norm = nn.RMSNorm(config.n_embd, eps=1e-6) if config.normalize_layer == "pre-norm" else None
         if config.weight_tie:
             self.lm_head.weight = self.transformer.wte.weight  # weight tying
         # To support meta device initialization, we init the rotary embeddings here, but it's fake
@@ -181,16 +185,17 @@ class GPT(nn.Module):
         # Cast the embeddings from fp32 to bf16: optim can tolerate it and it saves memory: both in the model and the activations
         # self.transformer.wte.to(dtype=torch.bfloat16)
 
-    def init_weights(self, constraint_type=None, radius_scale=None, qkv_split=False):
+    def init_weights(self, constraint_type=None, radius_scale=None, emb_radius_scale=None):
         self.apply(self._init_weights)
 
-        # Apply constraint-based retraction if constraint_type is specified
-        if constraint_type is not None:
-            if radius_scale is None:
-                radius_scale = 2.0  # default value
+        # Apply constraint-based retraction if constraint_type is specified only do on non-embedding weights
+        if constraint_type == "inf":
             for name, module in self.named_modules():
                 if 'lm_head' not in name:
-                    self._init_weights_constraint_retraction(module, name, constraint_type, radius_scale, qkv_split)
+                    self._init_weights_constraint_retraction(module, name, constraint_type, radius_scale, emb_radius_scale)
+            # self.transformer.wte.weight.data.clamp_(-radius_scale * 0.02, radius_scale * 0.02)
+            # if not self.config.weight_tie:
+            #     self.lm_head.weight.data.clamp_(-radius_scale * 0.02, radius_scale * 0.02)
 
         # init the rotary embeddings
         head_dim = self.config.n_embd // self.config.n_head
@@ -203,37 +208,36 @@ class GPT(nn.Module):
             # https://arxiv.org/pdf/2310.17813
             fan_out = module.weight.size(0)
             fan_in = module.weight.size(1)
-            std = 1.0 / math.sqrt(fan_in) * min(1.0, math.sqrt(fan_out / fan_in))
+            std = 1.0 / math.sqrt(fan_in) * min(1.0, math.sqrt(fan_out/ fan_in))
             torch.nn.init.normal_(module.weight, mean=0.0, std=std)
             if module.bias is not None:
                 torch.nn.init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding) or 'lm_head' in module._get_name().lower():
         # elif isinstance(module, nn.Embedding):
             torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
+    # def _power_iteration_batched(self, W, steps=20):
+    #     """Compute largest singular value using power iteration. Supports 2D and 3D tensors."""
+    #     is_3d = W.ndim == 3
+    #     if not is_3d:
+    #         W = W.unsqueeze(0)
 
-    def _power_iteration_batched(self, W, steps=20):
-        """Compute largest singular value using power iteration. Supports 2D and 3D tensors."""
-        is_3d = W.ndim == 3
-        if not is_3d:
-            W = W.unsqueeze(0)
+    #     b, m, n = W.shape
+    #     v = torch.randn(b, n, 1, device=W.device, dtype=W.dtype)
+    #     v = v / (v.norm(dim=1, keepdim=True) + 1e-8)
 
-        b, m, n = W.shape
-        v = torch.randn(b, n, 1, device=W.device, dtype=W.dtype)
-        v = v / (v.norm(dim=1, keepdim=True) + 1e-8)
+    #     for _ in range(steps):
+    #         u = torch.bmm(W, v)
+    #         u = u / (u.norm(dim=1, keepdim=True) + 1e-8)
+    #         v = torch.bmm(W.transpose(1, 2), u)
+    #         v = v / (v.norm(dim=1, keepdim=True) + 1e-8)
 
-        for _ in range(steps):
-            u = torch.bmm(W, v)
-            u = u / (u.norm(dim=1, keepdim=True) + 1e-8)
-            v = torch.bmm(W.transpose(1, 2), u)
-            v = v / (v.norm(dim=1, keepdim=True) + 1e-8)
+    #     sigma = torch.bmm(torch.bmm(u.transpose(1, 2), W), v).squeeze(-1).squeeze(-1)
 
-        sigma = torch.bmm(torch.bmm(u.transpose(1, 2), W), v).squeeze(-1).squeeze(-1)
+    #     if not is_3d:
+    #         sigma = sigma.squeeze(0)
+    #     return sigma
 
-        if not is_3d:
-            sigma = sigma.squeeze(0)
-        return sigma
-
-    def _init_weights_constraint_retraction(self, module, name, constraint_type, radius_scale, qkv_split=False):
+    def _init_weights_constraint_retraction(self, module, name, constraint_type, radius_scale, emb_radius_scale=None):
         """Apply retraction to satisfy the specified constraint.
 
         Args:
@@ -241,7 +245,6 @@ class GPT(nn.Module):
             name: The name of the module (used to identify Q/K/V layers)
             constraint_type: One of 'spectral', 'frobenius', 'output_oblique', 'input_oblique'
             radius_scale: Scale factor c for the radius R
-            qkv_split: If True, apply constraint per-head for Q/K/V layers
 
         Constraint targets:
             - spectral: spectral norm = R = c * sqrt(d_out / d_in)
@@ -249,71 +252,28 @@ class GPT(nn.Module):
             - output_oblique: each row L2 norm = R = c * sqrt(d_in)
             - input_oblique: each column L2 norm = R = c * sqrt(d_out)
         """
-        if not isinstance(module, nn.Linear):
-            return
-
-        with torch.no_grad():
-            weight = module.weight.data
-            c = radius_scale
-
-            # === QKV Split Logic ===
-            is_reshaped = False
-            if qkv_split:
-                if 'c_q' in name:
-                    weight_view = rearrange(weight, '(h d) n -> h d n', h=self.config.n_head)
-                    is_reshaped = True
-                elif 'c_k' in name or 'c_v' in name:
-                    weight_view = rearrange(weight, '(h d) n -> h d n', h=self.config.n_kv_head)
-                    is_reshaped = True
-                else:
-                    weight_view = weight
-            else:
-                weight_view = weight
-
-            # === Apply constraint retraction ===
-            if is_reshaped:
-                # 3D tensor: (n_heads, head_dim, n_embd)
-                d_out, d_in = weight_view.shape[-2], weight_view.shape[-1]
-            else:
-                d_out, d_in = weight_view.shape
-
-            if constraint_type == 'spec':
-                # Retract to spectral norm = R = c * sqrt(d_out / d_in)
-                R = c * math.sqrt(d_out / d_in)
-                sigma = self._power_iteration_batched(weight_view, steps=20)
-                if is_reshaped:
-                    weight_view.mul_(R / (sigma.view(-1, 1, 1) + 1e-8))
-                else:
-                    weight_view.mul_(R / (sigma + 1e-8))
-
-            elif constraint_type == 'frob':
-                # Retract to Frobenius norm = R = c * sqrt(d_out)
-                R = c * math.sqrt(d_out) * min(math.sqrt(d_out / d_in), 1.0)
-                if is_reshaped:
-                    fro_norm = weight_view.norm(p='fro', dim=(-2, -1), keepdim=True)
-                else:
-                    fro_norm = weight_view.norm(p='fro')
-                weight_view.mul_(R / (fro_norm + 1e-8))
+        if isinstance(module, nn.RMSNorm):
+            with torch.no_grad():
+                module.weight.data.clamp_(min=-radius_scale, max=radius_scale)
             
-            
-            elif constraint_type == 'oobl':
-                # Each row (output neuron) has L2 norm = R = c * sqrt(d_in)
-                R = c * min(math.sqrt(d_out / d_in), 1.0)
-                row_norms = weight_view.norm(p=2, dim=-1, keepdim=True)
-                weight_view.mul_(R / (row_norms + 1e-8))
+        if isinstance(module, nn.Embedding):
+            R = emb_radius_scale * 0.02
+            with torch.no_grad():
+                module.weight.data.clamp_(-R, R)
+        
+        if isinstance(module, nn.Linear):
+            with torch.no_grad():
+                weight = module.weight.data
+                c = radius_scale
+                # === Apply constraint retraction ===
+                fan_out, fan_in = weight.shape[-2], weight.shape[-1]
 
-            elif constraint_type == 'iobl':
-                # Each column (input neuron) has L2 norm = R = c * sqrt(d_out)
-                R = c * math.sqrt(d_out/d_in) * min(math.sqrt(d_out / d_in), 1.0)
-                col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
-                weight_view.mul_(R / (col_norms + 1e-8))
-            
-            else:
-                raise ValueError(f"Unsupported constraint type: {constraint_type}")
-
-            # === Copy back if reshaped ===
-            if is_reshaped:
-                weight.copy_(rearrange(weight_view, 'h d n -> (h d) n'))
+                if constraint_type == 'inf':
+                    std = 1.0 / math.sqrt(fan_in) * min(1.0, math.sqrt(fan_out/ fan_in))
+                    R = c * std
+                    weight.clamp_(min = -R, max = R)
+                else:
+                    raise ValueError(f"Unsupported constraint type: {constraint_type}")
 
 
     # TODO: bump base theta more, e.g. 100K is more common more recently
@@ -350,7 +310,9 @@ class GPT(nn.Module):
         names = []
         matrix_params = []
         RMSNorm_params = []
+        RMSNorm_names = []
         embedding_params = []   # Embedding
+        embedding_names = []
         lm_head_params = []     # LM Head
         for name, param in self.named_parameters():
             if not param.requires_grad:
@@ -358,6 +320,7 @@ class GPT(nn.Module):
             
             if 'wte' in name:
                 embedding_params.append(param)
+                embedding_names.append(name)
             
             # 2. LM head parameters (if not weight tied)
             elif 'lm_head' in name:
@@ -367,6 +330,7 @@ class GPT(nn.Module):
             # The criterion here is: as long as it is 1-dimensional, it is considered Norm or Bias
             elif param.ndim == 1:
                 RMSNorm_params.append(param)
+                RMSNorm_names.append(name)
             
             # 4. The remaining 2D+ matrix parameters (Attention Projections, MLP weights)
             elif param.ndim >= 2:
@@ -388,7 +352,7 @@ class GPT(nn.Module):
             lm_head_params = list(self.lm_head.parameters())
             assert len(list(self.parameters())) == len(matrix_params) + len(embedding_params) + len(lm_head_params) + len(RMSNorm_params)
         
-        return matrix_params, names, RMSNorm_params, embedding_params, lm_head_params
+        return matrix_params, names, RMSNorm_params, RMSNorm_names,embedding_params, embedding_names, lm_head_params
 
     def forward(self, idx, targets=None, kv_cache=None, loss_reduction='mean'):
         B, T = idx.size()
@@ -403,11 +367,11 @@ class GPT(nn.Module):
 
         # Forward the trunk of the Transformer
         x = self.transformer.wte(idx)
-        if self.config.normalize_layer:
+        if self.config.normalize_layer == "pre-norm":
             x = self.norm(x)
         for block in self.transformer.h:
             x = block(x, cos_sin, kv_cache)
-        if self.config.normalize_layer:
+        if self.config.normalize_layer == "pre-norm":
             x = self.norm(x)
 
         # Forward the lm_head (compute logits)

@@ -27,7 +27,7 @@ train:
   monitor_interval: 1600 # Monitor every 200 steps
   log_update: true  # Log update direction for monitoring
   train_verbose_step: 10
-  randomlized: False # If True, fixed the random seed for reproducibility
+  randomlized: True # If True, fixed the random seed for reproducibility
   seed: 42
   DDP: True
   gradient_accumulation_steps: 8
