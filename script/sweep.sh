@@ -12,12 +12,12 @@
 
 # Set environment variables
 export cuda_devices="0,1,2,3"
-export wandb_project="1B|QWEN|Token25B|bf16"
+export wandb_project="355M|QWEN|Token8.7B|bf16"
 export dataset_path="/mnt/disks/local/ka56_workspace/data" # should be "/home/jasonjx/data" for 1B sweep
 export dataset="openwebtext"
-export model="gpt2_1b"
-export sweep_config="/home/ka56/Manifold_Muon/config/wandb-sweep/1Bsweep_Muon_lr.yaml"
-export sweep_count=3
+export model="gpt2_355M"
+export sweep_config="/home/ka56/Manifold_Muon/config/wandb-sweep/355Msweep-Muon_lr.yaml"
+export sweep_count=6
 
 # Count number of GPUs
 gpu_count=$(echo $cuda_devices | tr ',' '\n' | wc -l)

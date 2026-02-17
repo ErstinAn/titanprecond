@@ -39,7 +39,7 @@ train:
   # Learning Rate Scheduler Parameters:
   warmup_steps: 360 # Warmup steps for learning rate scheduler
   warmup_factor: 1e-3 # Initial learning rate factor during warmup
-  min_lr: 1e-6 # Minimum learning rate after decay
+  min_lr_ratio: 0.02 # Minimum learning rate after decay
   # ------------------------------------------------------------------
   # validation Parameters:
   val_iters: 360

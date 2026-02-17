@@ -394,7 +394,7 @@ class GPT(nn.Module):
         
         return matrix_params, names, RMSNorm_params, embedding_params, lm_head_params
 
-     def forward(self, idx, targets=None, kv_cache=None, loss_reduction='mean'):
+    def forward(self, idx, targets=None, kv_cache=None, loss_reduction='mean'):
         B, T = idx.size()
 
         # Grab the rotary embeddings for the current sequence length (they are of shape (1, seq_len, 1, head_dim))

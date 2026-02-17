@@ -99,13 +99,11 @@ def get_lr_scheduler(optimizer, cfg, total_steps):
     return lr_scheduler
 
 def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
-    matrix_params, matrix_names, RMSNorm_params,RMSNorm_names,emb_params, embedding_names, lm_head_params = model.module.get_parameter_groups()
+    matrix_params, matrix_names, RMSNorm_params,emb_params, lm_head_params = model.module.get_parameter_groups()
     if lm_head_params is None:
         col_norm_params = emb_params + RMSNorm_params
-        col_norm_names = embedding_names + RMSNorm_names
     else:
         col_norm_params = emb_params + lm_head_params + RMSNorm_params
-        col_norm_names = embedding_names + ['lm_head'] + RMSNorm_names
     # This is only for debugging
     # matrix_params = matrix_params + lm_head_params
     # for name, param in model.named_parameters():
@@ -133,18 +131,15 @@ def get_optimizer_and_lr_scheduler(model, cfg, total_steps):
     #     )
     #     optimizers_list.append(output_optimizer)
     # else:
-    if cfg.optimizer.optimizer_name == 'adamw':
-        col_optimizer = torch.optim.AdamW(
-            col_norm_params,
-            lr = cfg.optimizer.learning_rate,
-            betas=(cfg.optimizer.beta1, cfg.optimizer.beta2),
-            weight_decay=0.0,
-            eps=cfg.optimizer.eps,
-        )
-    else:
-        module = import_module(f'optimizers.{cfg.optimizer.optimizer_name}')
-        optimizer_class = getattr(module, cfg.optimizer.optimizer_name)
-        col_optimizer = optimizer_class(col_norm_params, col_norm_names, cfg)
+    beta2 = 0.999 if (cfg.optimizer.optimizer_name == 'muon' or cfg.optimizer.optimizer_name == 'adamw') else 0.95
+    col_optimizer = torch.optim.AdamW(
+        col_norm_params,
+        lr = cfg.optimizer.learning_rate,
+        betas=(0.9, beta2),
+        weight_decay=0.0,
+        eps=1e-8,
+    )
+   
     optimizers_list.append(col_optimizer)
 
     if matrix_params:
