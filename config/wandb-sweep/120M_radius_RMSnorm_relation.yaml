@@ -1,0 +1,62 @@
+# This is the wandb sweep config file for RSSGD optimizer
+# Learning rate sweep with 5 values centered around 1e-3
+# ---------------------------------------------------------------------------------
+program: ./main.py  # relative path from /u/kan1/Manifold_Muon
+method: grid
+command:
+# —————————————————— This is the compulsory params for training ——————————————————
+  - 'env'
+  - 'OMP_NUM_THREADS=6'
+  - python
+  - -m
+  - torch.distributed.run
+  - --standalone
+  - --nproc_per_node=4
+  - ${program}
+  - 'dataset=openwebtext'
+  - 'model=gpt2_small'
+  - 'train.train_steps=3600' # should be 3600
+  - 'train.batch_size=256' # should be 256
+  - 'train.wandb_project="123M|QWEN|Token3.77B|bs1024|blocksize1024|bf16"' 
+  - 'dataset.dataset_path="/home/jasonjx/data"' 
+  - 'train.verbose=False'
+  - 'train.monitor_enabled=True' #should be true
+  - 'train.DDP=True'
+  - 'train.use_bf16=True'
+  - 'train.monitor_interval=360'
+  - 'model.normalize_layer="pre-norm"' 
+  - 'model.QK_norm=False'
+  - 'train.warmup_steps=360' # should be 360
+  - 'train.warmup_factor=1e-3'
+  - ${args_no_hyphens}
+# —————————————————— This is the hyperparams for tuning ——————————————————
+
+metric:
+  name: Test Loss
+  goal: minimize
+
+parameters:
+  optimizer:
+    values: ['RSSGD']
+  optimizer.constraint_type:
+    values: ['frob', 'spec']
+  model.QK_norm: 
+    values: [True]
+  optimizer.qkv_split:
+    values: [False]
+  optimizer.learning_rate:
+    values: [3e-2]
+  optimizer.weight_decay:
+    values: [0.0]
+  optimizer.radius_scale:
+    values: [0.1, 0.5, 1.0, 2.0, 5.0, 10.0]
+  train.global_clip_value:
+    values: [0.0]
+  train.min_lr_ratio:
+    values: [0.02]
+  train.gradient_accumulation_steps:
+    values: [1]
+  
+
+name: radius_RMSnorm_relation
+project: 123M|QWEN|Token3.77B|bs1024|blocksize1024|bf16

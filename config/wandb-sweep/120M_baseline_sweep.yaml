@@ -23,8 +23,9 @@ command:
   - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'
   - 'train.use_bf16=True'
-  - 'train.monitor_interval=360' 
+  - 'train.monitor_interval=360'
   - 'model.normalize_layer="pre-norm"' 
+  - 'model.QK_norm=False'
   - 'train.warmup_steps=360' # should be 360
   - 'train.warmup_factor=1e-3'
   - ${args_no_hyphens}
@@ -38,11 +39,11 @@ parameters:
   optimizer:
     values: ['RSSGD', 'MuonH']
   optimizer.constraint_type:
-    values: ['kaiyue_frob','frob']
+    values: ['frob', 'spec']
   model.QK_norm: 
-    values: [True, False]
+    values: [False]
   optimizer.qkv_split:
-    values: [False, True]
+    values: [False]
   optimizer.learning_rate:
     values: [3e-2]
   optimizer.weight_decay:
@@ -57,5 +58,5 @@ parameters:
     values: [2]
   
 
-name: frobconstraint_baseline_sweep
+name: qknormFalse_baseline_sweep
 project: 123M|QWEN|Token3.77B|bs1024|blocksize1024|bf16

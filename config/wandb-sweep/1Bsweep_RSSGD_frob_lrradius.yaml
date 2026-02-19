@@ -24,7 +24,7 @@ command:
   - 'train.val_iters=1600'      # Validate every 2400 steps (10 validations over 24000 steps)
   - 'train.test_batch_size=48'  # Match training batch_size for memory consistency
   - 'train.wandb_project="1B|QWEN|Token25B|bf16"'  
-  - 'dataset.dataset_path="/home/jasonjx/data" ' # should be "/home/jasonjx/data" for 1B sweep
+  - 'dataset.dataset_path="/home/jasonjx/data"' # should be "/home/jasonjx/data" for 1B sweep
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'

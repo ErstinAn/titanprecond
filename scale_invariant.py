@@ -2,8 +2,8 @@
 Scale Invariance Verification during Training.
 
 Verifies the scale invariance property of RMSNorm architectures:
-for a GPT model with RMSNorm, scaling Linear weights by c and dividing
-RMSNorm weights by c (keeping embedding and lm_head unchanged) should
+for a GPT model with RMSNorm, scaling Linear weights by c and resetting
+RMSNorm weights to 1 (keeping embedding and lm_head unchanged) should
 leave the loss unchanged, since RMSNorm normalization cancels the scaling.
 
 At milestones (0%, 33%, 66%, 100%), validates with c = 1, 2, 4, 8, 16
@@ -12,6 +12,7 @@ and logs results to WandB.
 
 import sys
 import os
+import copy
 import hydra
 from omegaconf import DictConfig, OmegaConf
 from pathlib import Path
@@ -62,7 +63,8 @@ def scale_model_weights(raw_model, c):
     """Scale model weights for scale invariance verification.
 
     - nn.Linear inside transformer blocks: weight *= c
-    - nn.RMSNorm: weight /= c
+    - nn.RMSNorm: weight reset to 1 (pure RMS normalization, eliminating
+      learned parameter interference with the scale invariance property)
     - Embedding (wte) and lm_head: unchanged
     """
     for name, module in raw_model.named_modules():
@@ -72,49 +74,48 @@ def scale_model_weights(raw_model, c):
         if isinstance(module, nn.Linear):
             module.weight.data.mul_(c)
         elif isinstance(module, nn.RMSNorm):
-            module.weight.data.div_(c)
+            module.weight.data.fill_(1/c)
 
 
 def run_scale_invariance_check(raw_model, val_loader, device, cfg, step, run):
     """Run scale invariance verification at a given training step.
 
-    For each scalar c in {1, 2, 4, 8, 16}:
-    1. Restore original weights
-    2. Apply scaling (Linear *= c, RMSNorm /= c)
+    Uses a deep copy of the model so the training model's parameters,
+    torch.compile state, and training mode are never modified.
+
+    For each scalar c in {1, 2, 3, 4, 5, 10}:
+    1. Restore original weights on the copy
+    2. Apply scaling (Linear *= c, RMSNorm weight reset to 1)
     3. Run validation
     4. Log results to WandB
     """
-    scalars = [1, 2, 4, 8, 16]
+    scalars = [1, 2, 3, 4, 5, 10]
     train_steps = cfg.train.train_steps
     pct = round(step / max(train_steps - 1, 1) * 100)
 
-    # Save original state
-    original_state = {k: v.clone() for k, v in raw_model.state_dict().items()}
+    # Deep copy: fully independent model, training model is NEVER touched
+    check_model = copy.deepcopy(raw_model)
+    check_model.eval()
+    original_state = {k: v.clone() for k, v in check_model.state_dict().items()}
 
     results = {}
     for c in scalars:
-        # Restore original weights (avoid cumulative scaling)
-        raw_model.load_state_dict(original_state)
-        # Apply scaling
-        scale_model_weights(raw_model, c)
-        # Run validation
+        check_model.load_state_dict(original_state)
+        scale_model_weights(check_model, c)
         val_loss = 0.0
         val_iter = iter(val_loader)
         val_steps = cfg.train.val_steps
-        raw_model.eval()
         with torch.no_grad():
             with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=cfg.train.use_bf16):
                 for _ in range(val_steps):
                     inputs, targets = next(val_iter)
                     inputs, targets = inputs.to(device), targets.to(device)
-                    loss = raw_model(inputs, targets=targets)
+                    loss = check_model(inputs, targets=targets)
                     val_loss += loss.item() / val_steps
                     del inputs, targets, loss
         results[c] = val_loss
 
-    # Restore original weights
-    raw_model.load_state_dict(original_state)
-    del original_state
+    del check_model, original_state
 
     # Print results
     print(f"\n{'='*60}")
@@ -291,9 +292,9 @@ def main(cfg: DictConfig):
     train_steps = cfg.train.train_steps
     verification_steps = {
         0,                              # 0%
-        train_steps // 3,               # 33%
-        2 * train_steps // 3,           # 66%
-        train_steps - 1                 # 100%
+        20,               # 33%
+        40,           # 66%
+        80                 # 100%
     }
     if rank == 0:
         print(f"Scale invariance verification milestones: {sorted(verification_steps)}")

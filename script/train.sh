@@ -18,9 +18,9 @@ echo "Please enter the following parameters:"
 echo ""
 
 # Set environment variables
-export cuda_devices="4,5,6,7"
-export optimizer="muon"
-export wandb_project="debug"
+export cuda_devices="0,1,2,3"
+export optimizer="MuonH"
+export wandb_project="scale_invariant_test"
 export dataset_path="/mnt/disks/local/ka56_workspace/data"
 export dataset="openwebtext"
 export model="gpt2_small"
@@ -69,6 +69,7 @@ train.train_steps=3600 \
 train.batch_size=64 \
 train.test_batch_size=64 \
 train.val_iters=360 \
+train.val_steps=10 \
 train.warmup_steps=360 \
 train.warmup_factor=1e-3 \
 train.min_lr_ratio=0.02 \
@@ -78,7 +79,8 @@ optimizer=${optimizer} \
 train.monitor_interval=200 \
 train.use_bf16=True \
 train.checkpoint.save_dir="/mnt/disks/local/ka56_workspace/checkpoints" \
-model.normalize_layer="pre-norm" \
+model.normalize_layer="post-norm" \
+model.QK_norm=True \
 
 echo ""
 echo "=== Training Completed ==="
