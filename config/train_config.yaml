@@ -18,19 +18,19 @@ train:
   # ------------------------------------------------------------------
   # Training Parameters: 
   train_steps: 16000
-  batch_size: 48
-  test_batch_size: 48
+  batch_size: 256
+  test_batch_size: 256
   eval_tokens: 5242880
   device: "cuda"
   verbose: false # Enable detailed training logs
   monitor_enabled: True # Enable monitoring spectral norm of weight/gradient/updates matrices
-  monitor_interval: 1600 # Monitor every 200 steps
+  monitor_interval: 3600 # Monitor every 200 steps
   log_update: true  # Log update direction for monitoring
   train_verbose_step: 10
-  randomlized: True # If True, fixed the random seed for reproducibility
+  fixed_seed: True # If True, fixed the random seed for reproducibility
   seed: 42
   DDP: True
-  gradient_accumulation_steps: 8
+  gradient_accumulation_steps: 1
   # Gradient Clipping Parameters:
   global_clip_value: 0.0  # Clip the global norm of gradients to this value
   use_bf16: true  # Enable BFloat16 mixed precision training 

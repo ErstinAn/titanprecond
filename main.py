@@ -107,11 +107,11 @@ def main(cfg: DictConfig):
             dir = str(wandb_dir),
         )
         config_dict = OmegaConf.to_container(cfg, resolve=True)
-        wandb.config.update(config_dict)
+        wandb.config.update(config_dict, allow_val_change=True)
     else:
         run = None
 
-    if cfg.train.randomlized == True:
+    if cfg.train.fixed_seed == True:
         # Set different seeds for different processes to ensure diversity
         seed_everything(cfg.train.seed + rank)
     # Load the model and DDP model

@@ -64,18 +64,59 @@ class RSSGD(torch.optim.Optimizer):
             momentum=cfg.optimizer.beta1,
             constraint_type=getattr(cfg.optimizer, 'constraint_type', 'fro'),
             radius_scale=getattr(cfg.optimizer, 'radius_scale', 2.0),
-            use_retraction=getattr(cfg.optimizer, 'use_retraction', True)
         )
+
+        # Read QK split config (needed for reshape when computing R)
+        q_names = {"c_q"} if getattr(cfg.optimizer, 'qkv_split', False) else {}
+        kv_names = {"c_k", "c_v"} if getattr(cfg.optimizer, 'qkv_split', False) else {}
+        n_head = cfg.model.n_head
+        n_kv_head = cfg.model.n_kv_head
+        ctype = getattr(cfg.optimizer, 'constraint_type', 'fro')
+        c = getattr(cfg.optimizer, 'radius_scale', 2.0)
+
         optim_groups = []
+        # Compute the radius for each layer
         for name, param in zip(names, params):
-            optim_groups.append({'name': name, 'params': param})
+            # QK reshape (same logic as step())
+            if any(q in name for q in q_names) and param.ndim >= 2:
+                weight_view = rearrange(param.data, '(h d) n -> h d n', h=n_head)
+            elif any(kv in name for kv in kv_names) and param.ndim >= 2:
+                weight_view = rearrange(param.data, '(h d) n -> h d n', h=n_kv_head)
+            else:
+                weight_view = param.data
+
+            d_out, d_in = weight_view.shape[-2], weight_view.shape[-1]
+
+            # Compute R based on constraint type
+            if ctype == 'kaiyue_spec':
+                R = power_iteration_random_init(weight_view, steps=20)
+                if R.numel() == 1:
+                    R = R.item()
+            elif ctype == 'kaiyue_frob':
+                if weight_view.ndim == 3:
+                    R = weight_view.norm(p='fro', dim=(-2, -1), keepdim=True)  # (h,1,1) per head
+                else:
+                    R = weight_view.norm(p='fro').item()
+            elif ctype == 'spec':
+                R = c * math.sqrt(d_out / d_in)
+            elif ctype == 'frob':
+                R = c * math.sqrt(d_out) * min(math.sqrt(d_out / d_in), 1.0)
+            elif ctype == 'oobl':
+                R = c * min(math.sqrt(d_out / d_in), 1.0)
+            elif ctype == 'iobl':
+                R = c * math.sqrt(d_out / d_in) * min(math.sqrt(d_out / d_in), 1.0)
+            else:
+                raise ValueError(f"Invalid constraint_type: {ctype}")
+
+            optim_groups.append({'name': name, 'params': param, 'radius': R})
+
         super().__init__(optim_groups, defaults)
 
-        # QK split configuration
-        self.q_names = {"c_q"} if getattr(cfg.optimizer, 'qkv_split', False) else {}
-        self.kv_names = {"c_k", "c_v"} if getattr(cfg.optimizer, 'qkv_split', False) else {}
-        self.n_head = cfg.model.n_head
-        self.n_kv_head = cfg.model.n_kv_head
+        # Store as instance attributes (used in step())
+        self.q_names = q_names
+        self.kv_names = kv_names
+        self.n_head = n_head
+        self.n_kv_head = n_kv_head
 
         # Update logging configuration
         self.log_update = getattr(cfg.train, 'log_update', False)
@@ -85,9 +126,8 @@ class RSSGD(torch.optim.Optimizer):
         for group in self.param_groups:
             lr = group['lr']
             momentum = group['momentum']
-            c = group['radius_scale']
-            use_retraction = group['use_retraction']
             ctype = group['constraint_type']
+            R = group['radius']
 
             for p in group['params']:
                 if p.grad is None:
@@ -119,24 +159,25 @@ class RSSGD(torch.optim.Optimizer):
                     state['step'] = 0
                     if self.log_update:
                         state['update'] = torch.zeros_like(p.grad)
-                    if ctype == 'spec':
+                    if 'spec' in ctype:
                         b, m, _ = (weight_view.shape if weight_view.ndim == 3 else (1, *weight_view.shape))
-                        state['u'] = torch.randn(b, m, 1, device=p.device, dtype=p.dtype)
-                        state['u'] = state['u'] / (state['u'].norm(dim=1, keepdim=True) + 1e-8)
+                        u_init = torch.randn(b, m, 1, device=p.device, dtype=p.dtype)
+                        u_init = u_init / (u_init.norm(dim=1, keepdim=True) + 1e-8)
+                        u, _, sigma = power_iteration_warm_start(weight_view, u_init, steps=5)
+                        state['u'] = u
+                        state['sigma'] = sigma
 
                 buf = state['momentum_buffer']
                 buf.lerp_(grad, 1 - momentum)
                 
                 # === 3. Project momentum to tangent space ===
 
-                d_out, d_in = weight_view.shape[-2], weight_view.shape[-1]
+                if 'spec' in ctype:
+                    u = state['u']
+                    # Compute v = W^T u / ||W^T u|| (reuse u from last retraction, no power iteration)
+                    v = torch.matmul(weight_view.transpose(-2, -1), u)
+                    v = v / (v.norm(dim=-2, keepdim=True) + 1e-8)
 
-                if ctype == 'spec':
-                    u_cached = state['u']
-                    u, v, sigma = power_iteration_warm_start(weight_view, u_cached, steps=1)
-                    state['u'] = u
-
-                    R = c * math.sqrt(d_out / d_in)
                     Mv = torch.matmul(buf, v)
                     alpha = torch.matmul(u.transpose(-2, -1), Mv)
                     projection_term = torch.matmul(alpha * u, v.transpose(-2, -1))
@@ -144,33 +185,27 @@ class RSSGD(torch.optim.Optimizer):
                 elif 'frob' in ctype:
                     dim_reduce = (-2, -1) if weight_view.ndim == 3 else None
                     w_norm = weight_view.norm(p='fro', dim=dim_reduce, keepdim=True)
-                    R = c * math.sqrt(d_out) * min(math.sqrt(d_out / d_in), 1.0)
                     W_dir = weight_view / (w_norm ** 2 + 1e-8)
                     if weight_view.ndim == 3:
                         alpha = (buf * W_dir).sum(dim=(-2, -1), keepdim=True)
                     else:
                         alpha = (buf * W_dir).sum()
                     projection_term = alpha * W_dir
-                
 
                 elif ctype == 'oobl':
-                    # Row normalization: each output neuron has norm R = c * sqrt(d_in)
-                    R = c * min(math.sqrt(d_out / d_in), 1.0)
                     row_norms = weight_view.norm(p=2, dim=-1, keepdim=True)
                     W_rows_normed = weight_view / (row_norms + 1e-8)
                     dots = (buf * W_rows_normed).sum(dim=-1, keepdim=True)
                     projection_term = dots * W_rows_normed
 
                 elif ctype == 'iobl':
-                    # Column normalization: each input neuron has norm R = c * sqrt(d_out)
-                    R = c * math.sqrt(d_out/d_in) * min(math.sqrt(d_out / d_in), 1.0)
                     col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
                     W_cols_normed = weight_view / (col_norms + 1e-8)
                     dots = (buf * W_cols_normed).sum(dim=-2, keepdim=True)
                     projection_term = dots * W_cols_normed
 
                 else:
-                    raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spec', 'frob', 'oobl', or 'iobl'.")
+                    raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spec', 'kaiyue_spec', 'frob', 'kaiyue_frob', 'oobl', or 'iobl'.")
 
                 Rie_buf = buf - projection_term
 
@@ -187,7 +222,7 @@ class RSSGD(torch.optim.Optimizer):
                 
 
                 # === 5. Normalization of Update O ===
-                if ctype == 'spec':
+                if 'spec' in ctype:
                     sigma_update = power_iteration_random_init(update_direction, steps=10)
                     update_direction.div_(sigma_update + 1e-8)
 
@@ -204,7 +239,7 @@ class RSSGD(torch.optim.Optimizer):
                     col_norms_update = update_direction.norm(p=2, dim=-2, keepdim=True)
                     update_direction.div_(col_norms_update + 1e-8)
                 else:
-                    raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spec', 'frob', 'oobl', or 'iobl'.")
+                    raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spec', 'kaiyue_spec', 'frob', 'kaiyue_frob', 'oobl', or 'iobl'.")
                 # === 5. Update ===
                 state['step'] += 1
 
@@ -218,23 +253,27 @@ class RSSGD(torch.optim.Optimizer):
                     else:
                         state['update'].copy_(update_direction)
 
-                weight_view.add_(update_direction, alpha=-lr * R)
+                if isinstance(R, (int, float)):
+                    weight_view.add_(update_direction, alpha=-lr * R)
+                else:
+                    weight_view.add_(-lr * update_direction * R)
 
                 # === 6. Retraction ===
-                if use_retraction:
-                    if ctype == 'spec':
-                        _, _, current_val = power_iteration_warm_start(weight_view, state['u'], steps=2)
-                    elif 'frob' in ctype:
-                        dim_reduce = (-2, -1) if weight_view.ndim == 3 else None
-                        current_val = weight_view.norm(p='fro', dim=dim_reduce, keepdim=True)
-                    elif ctype == 'oobl':
-                        current_val = weight_view.norm(p=2, dim=-1, keepdim=True)
+                if 'spec' in ctype:
+                    u_ret, _, sigma_ret = power_iteration_warm_start(weight_view, state['u'], steps=2)
+                    state['u'] = u_ret
+                    state['sigma'] = sigma_ret
+                    current_val = sigma_ret
+                elif 'frob' in ctype:
+                    dim_reduce = (-2, -1) if weight_view.ndim == 3 else None
+                    current_val = weight_view.norm(p='fro', dim=dim_reduce, keepdim=True)
+                elif ctype == 'oobl':
+                    current_val = weight_view.norm(p=2, dim=-1, keepdim=True)
+                elif ctype == 'iobl':
+                    current_val = weight_view.norm(p=2, dim=-2, keepdim=True)
 
-                    elif ctype == 'iobl':
-                        current_val = weight_view.norm(p=2, dim=-2, keepdim=True)
-
-                    scale_factor = R / (current_val + 1e-8)
-                    weight_view.mul_(scale_factor)
+                scale_factor = R / (current_val + 1e-8)
+                weight_view.mul_(scale_factor)
 
                 # === 7. Copy Back ===
                 if is_reshaped:

@@ -207,6 +207,7 @@ class GPT(nn.Module):
             # https://arxiv.org/pdf/2310.17813
             fan_out = module.weight.size(0)
             fan_in = module.weight.size(1)
+            # std = 1.0 / math.sqrt(fan_in)
             std = 1.0 / math.sqrt(fan_in) * min(1.0, math.sqrt(fan_out / fan_in))
             torch.nn.init.normal_(module.weight, mean=0.0, std=std)
             if module.bias is not None:
@@ -280,8 +281,9 @@ class GPT(nn.Module):
                 d_out, d_in = weight_view.shape[-2], weight_view.shape[-1]
             else:
                 d_out, d_in = weight_view.shape
-
-            if constraint_type == 'spec':
+            if 'kaiyue' in constraint_type:
+                return
+            elif constraint_type == 'spec':
                 # Retract to spectral norm = R = c * sqrt(d_out / d_in)
                 R = c * math.sqrt(d_out / d_in)
                 sigma = self._power_iteration_batched(weight_view, steps=20)
@@ -299,7 +301,7 @@ class GPT(nn.Module):
                     fro_norm = weight_view.norm(p='fro')
                 weight_view.mul_(R / (fro_norm + 1e-8))
             
-            
+            # === Output Oblique Constraint ===
             elif constraint_type == 'oobl':
                 # Each row (output neuron) has L2 norm = R = c * sqrt(d_in)
                 R = c * min(math.sqrt(d_out / d_in), 1.0)
@@ -311,7 +313,6 @@ class GPT(nn.Module):
                 R = c * math.sqrt(d_out/d_in) * min(math.sqrt(d_out / d_in), 1.0)
                 col_norms = weight_view.norm(p=2, dim=-2, keepdim=True)
                 weight_view.mul_(R / (col_norms + 1e-8))
-            
             else:
                 raise ValueError(f"Unsupported constraint type: {constraint_type}")
 
