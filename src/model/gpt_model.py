@@ -165,6 +165,7 @@ class GPT(nn.Module):
         #     "wte": nn.Embedding(config.vocab_size, config.n_embd, max_norm=1.0, norm_type=2.0), # token embedding with norm constraint
         #     "h": nn.ModuleList([Block(config, layer_idx) for layer_idx in range(config.n_layers)]),
         # })
+        assert config.normalize_layer in ("pre-norm", "post-norm", "no-norm"), f"Unsupported normalize_layer: {config.normalize_layer}"
         self.transformer = nn.ModuleDict({
             "wte": nn.Embedding(config.vocab_size, config.n_embd), # token embedding with norm constraint
             "h": nn.ModuleList([Block(config, layer_idx) for layer_idx in range(config.n_layers)]),
