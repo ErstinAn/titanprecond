@@ -45,6 +45,8 @@ parameters:
     values: [False, True]
   optimizer.learning_rate:
     values: [3e-2]
+  optimizer.weight_decay:
+    values: [0.0]
   optimizer.radius_scale:
     values: [1.0]
   train.global_clip_value:
