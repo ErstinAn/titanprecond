@@ -211,13 +211,12 @@ class MuonH(torch.optim.Optimizer):
                         state['update'] = torch.zeros_like(p.grad)  # Use original 2D shape
                     # Initialize cached singular vector for spectral constraint
                     if 'spec' in ctype:
-                        if weight_view.ndim == 3:
-                            b, m, _ = weight_view.shape
-                        else:
-                            b, m = 1, weight_view.shape[0]
-                        state['u'] = torch.randn(b, m, 1, device=p.device, dtype=p.dtype)
-                        state['u'] = state['u'] / (state['u'].norm(dim=1, keepdim=True) + 1e-8)
-
+                        b, m, _ = (weight_view.shape if weight_view.ndim == 3 else (1, *weight_view.shape))
+                        u_init = torch.randn(b, m, 1, device=p.device, dtype=p.dtype)
+                        u_init = u_init / (u_init.norm(dim=1, keepdim=True) + 1e-8)
+                        u, _, sigma = power_iteration_warm_start(weight_view, u_init, steps=5)
+                        state['u'] = u
+                        state['sigma'] = sigma
                 # === 3. Muon Momentum Update ===
                 # buf = beta * buf + grad (standard momentum, not EMA)
                 buf = state['momentum_buffer']
@@ -295,10 +294,8 @@ class MuonH(torch.optim.Optimizer):
                                 u_cached = u_cached.unsqueeze(0)
                         else:
                             weight_for_pi = weight_view
-
-                        u, v, sigma = power_iteration_warm_start(weight_for_pi, u_cached, steps=2)
-                        state['u'] = u
-                       
+                        u, v, sigma = power_iteration_warm_start(weight_for_pi, u_cached, steps=5)
+                        state['u'] = u                      
                         scale_factor = R / (sigma + 1e-8)
                         if weight_view.ndim == 2:
                             weight_view.mul_(scale_factor.item())

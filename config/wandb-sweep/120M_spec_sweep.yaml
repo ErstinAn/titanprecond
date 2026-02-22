@@ -17,6 +17,7 @@ command:
   - 'model=gpt2_small'
   - 'train.train_steps=3600' # should be 3600
   - 'train.batch_size=128' # should be 256
+  - 'train.gradient_accumulation_steps=2'
   - 'train.wandb_project="123M|QWEN|Token3.77B|bs1024|blocksize1024|bf16"' 
   - 'dataset.dataset_path="/mnt/disks/local/ka56_workspace/data"' 
   - 'train.verbose=False'
@@ -27,6 +28,7 @@ command:
   - 'model.normalize_layer="pre-norm"' 
   - 'train.warmup_steps=360' # should be 360
   - 'train.warmup_factor=1e-3'
+  - 'train.min_lr_ratio=0.02'
   - ${args_no_hyphens}
 # —————————————————— This is the hyperparams for tuning ——————————————————
 
@@ -36,15 +38,15 @@ metric:
 
 parameters:
   optimizer:
-    values: ['RSSGD', 'MuonH']
-  optimizer.constraint_type:
-    values: ['spec', 'kaiyue_spec']
-  model.QK_norm: 
-    values: [True, False]
+    values: ['MuonH', 'RSSGD']
   optimizer.qkv_split:
     values: [False, True]
   optimizer.learning_rate:
-    values: [1e-2]
+    values: [5e-3, 7e-3, 1e-2, 3e-2]
+  optimizer.constraint_type:
+    values: ['spec']
+  model.QK_norm: 
+    values: [True]
   optimizer.weight_decay:
     values: [0.0]
   optimizer.radius_scale:
@@ -53,9 +55,6 @@ parameters:
     values: [0.0]
   train.min_lr_ratio:
     values: [0.02]
-  train.gradient_accumulation_steps:
-    values: [2]
-  
 
-name: specconstraint_baseline_sweep
+name: spec_qkvsplit_sweep
 project: 123M|QWEN|Token3.77B|bs1024|blocksize1024|bf16

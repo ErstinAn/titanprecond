@@ -19,8 +19,8 @@ command:
   - 'model=gpt2_medium'
   - 'optimizer=muon'
   - 'train.train_steps=8500' 
-  - 'train.batch_size=64' 
-  - 'train.gradient_accumulation_steps=4' 
+  - 'train.batch_size=128' 
+  - 'train.gradient_accumulation_steps=2' 
   - 'train.val_iters=850'      # Validate every 2400 steps (10 validations over 24000 steps)
   - 'train.test_batch_size=128'  # Match training batch_size for memory consistency
   - 'train.wandb_project="355M|QWEN|Token8.9B|bf16"' 
@@ -54,4 +54,4 @@ parameters:
     values: [0.0]
 
 name: Muon_LR|QKnormsweep
-project: 355M|QWEN|Token8.9B|bf16
+project: 355M|QWEN|Token8.9B|bs1024|bf16

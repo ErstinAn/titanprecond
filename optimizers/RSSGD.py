@@ -260,7 +260,7 @@ class RSSGD(torch.optim.Optimizer):
 
                 # === 6. Retraction ===
                 if 'spec' in ctype:
-                    u_ret, _, sigma_ret = power_iteration_warm_start(weight_view, state['u'], steps=2)
+                    u_ret, _, sigma_ret = power_iteration_warm_start(weight_view, state['u'], steps=5)
                     state['u'] = u_ret
                     state['sigma'] = sigma_ret
                     current_val = sigma_ret
