@@ -45,7 +45,7 @@ metric:
 
 parameters:
   model.QK_norm:
-    values: [True, False]
+    values: [False]
   optimizer.learning_rate:
     values: [0.005, 0.007, 0.01, 0.03]
   model.n_kv_head:
@@ -53,5 +53,5 @@ parameters:
   train.global_clip_value:
     values: [0.0]
 
-name: Muon_LR|QKnormsweep
+name: Muon_QKNORM:False_LRsweep
 project: 355M|QWEN|Token8.9B|bs1024|bf16
