@@ -1,0 +1,62 @@
+# This is the wandb sweep config file for RSSGD optimizer
+# Learning rate sweep with 5 values centered around 1e-3
+# batch size 128 * 8 * 1 = 1024 effective batch size
+# sequence length 1024
+# ---------------------------------------------------------------------------------
+program: ./main.py  # relative path from /u/kan1/Manifold_Muon
+method: grid
+command:
+# —————————————————— This is the compulsory params for training ——————————————————
+  - 'env'
+  - 'OMP_NUM_THREADS=6'
+  - python
+  - -m
+  - torch.distributed.run
+  - --standalone
+  - --nproc_per_node=4 # 
+  - ${program}
+  - 'dataset=openwebtext'
+  - 'model=gpt2_medium'
+  - 'train.train_steps=8500' 
+  - 'train.batch_size=128' 
+  - 'train.gradient_accumulation_steps=2' 
+  - 'train.val_iters=850'      # Validate every 2400 steps (10 validations over 24000 steps)
+  - 'train.test_batch_size=128'  # Match training batch_size for memory consistency
+  - 'train.wandb_project="355M|QWEN|Token8.9B|bf16"' 
+  - 'dataset.dataset_path="/home/jasonjx/data"'  # should be "/home/jasonjx/data"
+  - 'train.verbose=False'
+  - 'train.monitor_enabled=True' #should be true
+  - 'train.DDP=True'
+  - 'train.use_bf16=True'
+  - 'train.monitor_interval=850' # Monitor every 2400 steps (aligned with validation)
+  - 'train.warmup_steps=850' 
+  - 'train.warmup_factor=1e-3'
+  - 'train.min_lr_ratio=0.02'
+  - 'train.checkpoint.enabled=True'
+  - ${args_no_hyphens}
+# —————————————————— This is the hyperparams for tuning ——————————————————
+
+
+
+metric:
+  name: Test Loss
+  goal: minimize
+
+parameters:
+  optimizer:
+    values: ['MuonH', 'RSSGD']
+  optimizer.learning_rate:
+    values: [0.005, 0.007, 0.01, 0.03]
+  optimizer.constraint_type:
+    values: ['spec']
+  optimizer.radius_scale:
+    values: [2.0]
+  model.QK_norm:
+    values: [True]
+  model.n_kv_head:
+    values: [8]
+  train.global_clip_value:
+    values: [0.0]
+
+name: spec_radius:1.0_LRsweep
+project: 355M|QWEN|Token8.9B|bs1024|bf16

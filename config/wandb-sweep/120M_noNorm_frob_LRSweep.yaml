@@ -14,21 +14,20 @@ command:
   - --nproc_per_node=4
   - ${program}
   - 'dataset=openwebtext'
-  - 'model=gpt2'
-  - 'optimizer=RSSGD'
+  - 'model=gpt2_small'
   - 'train.train_steps=3600' # should be 3600
-  - 'train.batch_size=64'
-  - 'train.wandb_project="123M|QWEN|Token3.77B|Tuned|bf16"' 
-  - 'dataset.dataset_path="/home/jasonjx/data"' 
+  - 'train.batch_size=128' # should be 256
+  - 'train.wandb_project="123M|QWEN|noNorm|Token3.77B|bs1024|bf16"' 
+  - 'dataset.dataset_path="/mnt/disks/local/ka56_workspace/data"' 
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'
   - 'train.use_bf16=True'
-  - 'train.monitor_interval=200' #should be 300
-  - 'model.normalize_layer=True' 
+  - 'train.monitor_interval=360'
+  - 'model.normalize_layer="no-norm"' 
+  - 'model.QK_norm=False'
   - 'train.warmup_steps=360' # should be 360
   - 'train.warmup_factor=1e-3'
-  - 'train.min_lr=1e-6'
   - ${args_no_hyphens}
 # —————————————————— This is the hyperparams for tuning ——————————————————
 
@@ -37,14 +36,27 @@ metric:
   goal: minimize
 
 parameters:
+  optimizer:
+    values: ['RSSGD', 'MuonH']
   optimizer.constraint_type:
-    values: ["oobl"]
+    values: ['frob']
+  model.QK_norm: 
+    values: [False]
+  optimizer.qkv_split:
+    values: [False]
   optimizer.learning_rate:
-    values: [5e-3, 1e-2, 3e-2, 5e-2]
+    values: [3e-3, 5e-3, 7e-3, 1e-2, 3e-2]
+  optimizer.weight_decay:
+    values: [0.0]
   optimizer.radius_scale:
-    values: [0.5, 1.0, 2.0, 5.0]
+    values: [1.0]
   train.global_clip_value:
     values: [0.0]
+  train.min_lr_ratio:
+    values: [0.02]
+  train.gradient_accumulation_steps:
+    values: [2]
+  
 
-name: RSSGD_OutputObl_radius|LRsweep
-project: 123M|QWEN|Token3.77B|Tuned|bf16
+name: frob_LR_sweep
+project: 123M|QWEN|noNorm|Token3.77B|bs1024|bf16

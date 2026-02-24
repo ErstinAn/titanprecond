@@ -20,7 +20,7 @@ echo ""
 # Set environment variables
 export cuda_devices="0,1,2,3"
 export optimizer="MuonH"
-export wandb_project="scale_invariant_test"
+export wandb_project="debug"
 export dataset_path="/mnt/disks/local/ka56_workspace/data"
 export dataset="openwebtext"
 export model="gpt2_small"
@@ -60,7 +60,7 @@ echo "=== Starting Training ==="
 OMP_NUM_THREADS=6 python -m torch.distributed.run \
 --standalone \
 --nproc_per_node=$gpu_count \
-scale_invariant.py \
+main.py \
 dataset=${dataset} \
 model=${model} \
 train.wandb_project=${wandb_project} \
@@ -76,10 +76,12 @@ train.min_lr_ratio=0.02 \
 train.gradient_accumulation_steps=4 \
 train.monitor_enabled=False \
 optimizer=${optimizer} \
+optimizer.constraint_type='spec' \
+optimizer.radius_scale=2.0 \
 train.monitor_interval=200 \
 train.use_bf16=True \
 train.checkpoint.save_dir="/mnt/disks/local/ka56_workspace/checkpoints" \
-model.normalize_layer="post-norm" \
+model.normalize_layer="no-norm" \
 model.QK_norm=True \
 
 echo ""
