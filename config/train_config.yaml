@@ -48,5 +48,5 @@ train:
   # Checkpoint Parameters:
   checkpoint:
     enabled: false              # Toggle checkpoint saving
-    save_dir: "./checkpoint"    # Fixed directory (single file: latest.pt)
+    save_dir: "/mnt/disks/local/ka56_workspace/checkpoints"    # Fixed directory (single file: latest.pt)
 

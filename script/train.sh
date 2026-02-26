@@ -18,7 +18,7 @@ echo "Please enter the following parameters:"
 echo ""
 
 # Set environment variables
-export cuda_devices="0,1,2,3"
+export cuda_devices="6,7"
 export optimizer="MuonH"
 export wandb_project="debug"
 export dataset_path="/mnt/disks/local/ka56_workspace/data"

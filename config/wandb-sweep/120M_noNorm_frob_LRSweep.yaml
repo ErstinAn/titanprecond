@@ -11,7 +11,7 @@ command:
   - -m
   - torch.distributed.run
   - --standalone
-  - --nproc_per_node=4
+  - --nproc_per_node=2
   - ${program}
   - 'dataset=openwebtext'
   - 'model=gpt2_small'
@@ -37,7 +37,7 @@ metric:
 
 parameters:
   optimizer:
-    values: ['RSSGD', 'MuonH']
+    values: ['RSSGD']
   optimizer.constraint_type:
     values: ['frob']
   model.QK_norm: 
@@ -45,7 +45,7 @@ parameters:
   optimizer.qkv_split:
     values: [False]
   optimizer.learning_rate:
-    values: [3e-3, 5e-3, 7e-3, 1e-2, 3e-2]
+    values: [1e-2, 3e-2]
   optimizer.weight_decay:
     values: [0.0]
   optimizer.radius_scale:
@@ -55,8 +55,8 @@ parameters:
   train.min_lr_ratio:
     values: [0.02]
   train.gradient_accumulation_steps:
-    values: [2]
+    values: [4]
   
 
 name: frob_LR_sweep
-project: 123M|QWEN|noNorm|Token3.77B|bs1024|bf16
+project: bebug

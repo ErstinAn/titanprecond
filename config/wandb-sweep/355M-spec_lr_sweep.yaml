@@ -18,12 +18,12 @@ command:
   - 'dataset=openwebtext'
   - 'model=gpt2_medium'
   - 'train.train_steps=8500' 
-  - 'train.batch_size=128' 
-  - 'train.gradient_accumulation_steps=2' 
+  - 'train.batch_size=32' 
+  - 'train.gradient_accumulation_steps=8' 
   - 'train.val_iters=850'      # Validate every 2400 steps (10 validations over 24000 steps)
   - 'train.test_batch_size=128'  # Match training batch_size for memory consistency
   - 'train.wandb_project="355M|QWEN|Token8.9B|bf16"' 
-  - 'dataset.dataset_path="/home/jasonjx/data"'  # should be "/home/jasonjx/data"
+  - 'dataset.dataset_path="/mnt/disks/local/ka56_workspace/data"'  # should be "/home/jasonjx/data"
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'
@@ -32,7 +32,7 @@ command:
   - 'train.warmup_steps=850' 
   - 'train.warmup_factor=1e-3'
   - 'train.min_lr_ratio=0.02'
-  - 'train.checkpoint.enabled=True'
+  - 'train.checkpoint.enabled=False'
   - ${args_no_hyphens}
 # —————————————————— This is the hyperparams for tuning ——————————————————
 
@@ -44,7 +44,7 @@ metric:
 
 parameters:
   optimizer:
-    values: ['MuonH', 'RSSGD']
+    values: ['RSSGD']
   optimizer.learning_rate:
     values: [0.007, 0.01, 0.03, 0.05]
   optimizer.constraint_type:
@@ -58,5 +58,5 @@ parameters:
   train.global_clip_value:
     values: [0.0]
 
-name: spec_radius:1.0_LRsweep
+name: RSSGD:spec_radius:1.0_LRsweep
 project: 355M|QWEN|Token8.9B|bs1024|bf16

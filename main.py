@@ -157,7 +157,10 @@ def main(cfg: DictConfig):
 
     # Initialize NaN detector (especially important when model.normalize=False)
     enable_nan_detection = cfg.train.get('enable_nan_detection', False)
-    nan_detector = NaNDetector(enabled=enable_nan_detection, verbose=True, rank=rank)
+    nan_detector = NaNDetector(
+        enabled=enable_nan_detection, verbose=True, rank=rank,
+        log_file="nan_detection.log" if (enable_nan_detection and rank == 0) else None
+    )
     if rank == 0 and enable_nan_detection:
         print(f"NaN detection enabled. Will check for numerical instabilities during training.")
         print(f"This is especially important when we remove layer normalization.")
@@ -265,6 +268,13 @@ def main(cfg: DictConfig):
         # Determine if this is a monitoring step
         should_monitor_step = (monitor is not None and monitor.should_monitor(step))
 
+        # ① PRE-FORWARD WEIGHT CHECK
+        if nan_detector.enabled:
+            has_bad, _layer = nan_detector.check_all_weights(model, step, "BEFORE forward")
+            if has_bad:
+                nan_detector.close()
+                sys.exit(1)
+
         for micro_step in range(cfg.train.gradient_accumulation_steps):
             inputs, targets = next(train_iter)
             inputs, targets = inputs.to(device), targets.to(device)
@@ -278,10 +288,16 @@ def main(cfg: DictConfig):
             # Scale loss for gradient accumulation
             loss = loss / cfg.train.gradient_accumulation_steps
 
-            # Basic NaN check (only if enabled)
+            # ② LOSS CHECK + DIAGNOSTIC REPLAY
             if nan_detector.enabled and (torch.isnan(loss).any() or torch.isinf(loss).any()):
-                if rank == 0:
-                    print(f"NaN/Inf detected at step {step}, micro_step {micro_step}")
+                nan_detector.check_loss_nan(loss, step, micro_step)
+                raw_model = model.module._orig_mod if cfg.train.DDP else model._orig_mod
+                nan_detector.diagnostic_forward_replay(
+                    raw_model, inputs.detach().clone(), targets.detach().clone(),
+                    step, micro_step, use_bf16=cfg.train.use_bf16
+                )
+                nan_detector.check_all_weights(model, step, "at time of NaN loss")
+                nan_detector.close()
                 sys.exit(1)
 
             loss_acc += loss.detach()
@@ -298,6 +314,13 @@ def main(cfg: DictConfig):
         # Gradient clipping
         if cfg.train.global_clip_value != 0.0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
+
+        # ③ GRADIENT CHECK (after clipping, before optimizer.step())
+        if nan_detector.enabled:
+            has_bad_grads, _deepest = nan_detector.check_all_gradients(model, step)
+            if has_bad_grads:
+                nan_detector.close()
+                sys.exit(1)
 
         # Compute and log global gradient metrics (after clipping, before optimizer step)
         if rank == 0:
@@ -330,6 +353,12 @@ def main(cfg: DictConfig):
         # Optimizer step
         optimizer_class.step()
 
+        # ④ POST-OPTIMIZER WEIGHT CHECK
+        if nan_detector.enabled:
+            has_bad_weights, _layer = nan_detector.check_all_weights(model, step, "AFTER optimizer.step()")
+            if has_bad_weights:
+                nan_detector.close()
+                sys.exit(1)
 
         optimizer_class.zero_grad(set_to_none=True)
         for lr_scheduler in lr_scheduler_list:

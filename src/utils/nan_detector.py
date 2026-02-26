@@ -1,53 +1,48 @@
 """
-NaN Detection and Debugging Utilities for Training
+NaN Detection Pipeline for Training
 
-This module provides comprehensive NaN detection to help diagnose training instabilities,
-especially when removing normalization layers.
+4-stage detection per training step:
+  1. Pre-forward weight check (catches optimizer corruption from prior step)
+  2. Loss check + diagnostic replay (finds first layer producing NaN/Inf)
+  3. Gradient check after clipping (finds deepest layer = backprop source)
+  4. Post-optimizer weight check (catches Newton-Schulz / retraction corruption)
 """
 
 import torch
 import torch.nn as nn
-from typing import Optional, Dict, List, Tuple
-import sys
+from typing import Optional, List, Tuple
 
 
 class NaNDetector:
-    """Comprehensive NaN detection system for training debugging."""
+    """NaN/Inf detection system for training debugging."""
 
-    def __init__(self, enabled: bool = True, verbose: bool = True, rank: int = 0):
-        """
-        Initialize NaN detector.
-
-        Args:
-            enabled: Whether to perform NaN checks
-            verbose: Whether to print detailed information
-            rank: DDP rank (only rank 0 will print)
-        """
+    def __init__(self, enabled: bool = True, verbose: bool = True, rank: int = 0,
+                 log_file: Optional[str] = None):
         self.enabled = enabled
         self.verbose = verbose
         self.rank = rank
-        self.step = 0
-        self.micro_step = 0
+        self._first_nan_layer = None  # set during diagnostic replay
+        self._log_fh = None
+        if log_file is not None and rank == 0:
+            self._log_fh = open(log_file, 'w')
 
     def _print(self, msg: str, force: bool = False):
-        """Print message only on rank 0 if verbose is enabled."""
+        """Print message only on rank 0 if verbose or forced."""
         if (self.verbose or force) and self.rank == 0:
             print(msg, flush=True)
+            if self._log_fh is not None:
+                self._log_fh.write(msg + '\n')
+                self._log_fh.flush()
+
+    def close(self):
+        """Close the log file handle if open."""
+        if self._log_fh is not None:
+            self._log_fh.close()
+            self._log_fh = None
 
     def check_tensor(self, tensor: torch.Tensor, name: str, step: int,
                      micro_step: Optional[int] = None) -> bool:
-        """
-        Check if a tensor contains NaN or Inf values.
-
-        Args:
-            tensor: Tensor to check
-            name: Name of the tensor for logging
-            step: Training step
-            micro_step: Micro step (for gradient accumulation)
-
-        Returns:
-            True if NaN/Inf detected, False otherwise
-        """
+        """Check a tensor for NaN/Inf. Returns True if bad."""
         if not self.enabled:
             return False
 
@@ -59,335 +54,246 @@ class NaNDetector:
             if micro_step is not None:
                 step_info += f", Micro-step {micro_step}"
 
-            error_msg = f"\n{'='*80}\n"
-            error_msg += f"🚨 NaN/Inf DETECTED at {step_info}\n"
-            error_msg += f"📍 Location: {name}\n"
-            error_msg += f"Has NaN: {has_nan}, Has Inf: {has_inf}\n"
-            error_msg += f"Tensor shape: {tensor.shape}\n"
-            error_msg += f"Tensor dtype: {tensor.dtype}\n"
-            error_msg += f"Device: {tensor.device}\n"
+            nan_count = torch.isnan(tensor).sum().item()
+            inf_count = torch.isinf(tensor).sum().item()
 
-            # Statistics
-            if not has_nan:
-                error_msg += f"Min: {tensor.min().item():.6e}\n"
-                error_msg += f"Max: {tensor.max().item():.6e}\n"
-                error_msg += f"Mean: {tensor.mean().item():.6e}\n"
-                error_msg += f"Std: {tensor.std().item():.6e}\n"
+            msg = f"\n{'='*80}\n"
+            msg += f"NaN/Inf DETECTED at {step_info}\n"
+            msg += f"Location: {name}\n"
+            msg += f"Shape: {tensor.shape}, dtype: {tensor.dtype}\n"
+            msg += f"NaN count: {nan_count}/{tensor.numel()}, Inf count: {inf_count}/{tensor.numel()}\n"
+
+            valid_mask = ~(torch.isnan(tensor) | torch.isinf(tensor))
+            if valid_mask.any():
+                valid = tensor[valid_mask]
+                msg += f"Valid values — min: {valid.min().item():.6e}, max: {valid.max().item():.6e}, mean: {valid.mean().item():.6e}\n"
             else:
-                # For tensors with NaN, we need to mask them
-                valid_mask = ~torch.isnan(tensor)
-                if valid_mask.any():
-                    valid_tensor = tensor[valid_mask]
-                    error_msg += f"Valid values - Min: {valid_tensor.min().item():.6e}\n"
-                    error_msg += f"Valid values - Max: {valid_tensor.max().item():.6e}\n"
-                    error_msg += f"❌ NaN count: {(~valid_mask).sum().item()}/{tensor.numel()} ({100*(~valid_mask).sum().item()/tensor.numel():.2f}%)\n"
-                else:
-                    error_msg += f"❌ ALL VALUES ARE NaN! ({tensor.numel()} elements)\n"
-
-            error_msg += f"{'='*80}\n"
-            self._print(error_msg, force=True)
+                msg += f"ALL values are NaN/Inf!\n"
+            msg += f"{'='*80}\n"
+            self._print(msg, force=True)
             return True
 
         return False
 
-    def check_model_outputs(self, outputs: torch.Tensor, step: int,
-                           micro_step: Optional[int] = None) -> bool:
-        """Check model outputs for NaN/Inf."""
-        return self.check_tensor(outputs, "Model Outputs", step, micro_step)
+    # ── Stage 1 & 4: Weight check ──────────────────────────────────────
 
-    def check_loss(self, loss: torch.Tensor, step: int,
-                   micro_step: Optional[int] = None) -> bool:
-        """Check loss value for NaN/Inf."""
-        return self.check_tensor(loss, "Loss", step, micro_step)
-
-    def check_gradients(self, model: nn.Module, step: int,
-                       detailed: bool = False) -> Tuple[bool, Dict[str, float]]:
-        """
-        Check all gradients in the model for NaN/Inf.
+    def check_all_weights(self, model: nn.Module, step: int,
+                          context: str) -> Tuple[bool, Optional[str]]:
+        """Check all model weights for NaN/Inf.
 
         Args:
-            model: PyTorch model
-            step: Training step
-            detailed: Whether to check each parameter individually
+            model: the DDP-wrapped (or raw) model
+            step: training step
+            context: descriptive string for logs, e.g. "BEFORE forward"
 
         Returns:
-            Tuple of (has_nan_or_inf, gradient_stats)
+            (has_issue, first_bad_layer_name)
         """
         if not self.enabled:
-            return False, {}
+            return False, None
 
-        has_nan = False
-        grad_stats = {}
-        problematic_params = []
-
-        for name, param in model.named_parameters():
-            if param.grad is not None:
-                if torch.isnan(param.grad).any() or torch.isinf(param.grad).any():
-                    has_nan = True
-                    problematic_params.append(name)
-
-                    if detailed:
-                        self._print(f"\n🚨 NaN/Inf in gradient of: {name}", force=True)
-                        self._print(f"  Shape: {param.grad.shape}", force=True)
-                        self._print(f"  Has NaN: {torch.isnan(param.grad).any().item()}", force=True)
-                        self._print(f"  Has Inf: {torch.isinf(param.grad).any().item()}", force=True)
-
-                # Collect gradient statistics
-                valid_mask = ~(torch.isnan(param.grad) | torch.isinf(param.grad))
-                if valid_mask.any():
-                    valid_grad = param.grad[valid_mask]
-                    grad_stats[name] = {
-                        'min': valid_grad.min().item(),
-                        'max': valid_grad.max().item(),
-                        'mean': valid_grad.mean().item(),
-                        'std': valid_grad.std().item(),
-                        'norm': valid_grad.norm().item()
-                    }
-
-        if has_nan:
-            error_msg = f"\n{'='*80}\n"
-            error_msg += f"🚨 NaN/Inf DETECTED in Gradients at Step {step}\n"
-            error_msg += f"Problematic parameters ({len(problematic_params)}):\n"
-            for pname in problematic_params[:10]:  # Show first 10
-                error_msg += f"  - {pname}\n"
-            if len(problematic_params) > 10:
-                error_msg += f"  ... and {len(problematic_params) - 10} more\n"
-            error_msg += f"{'='*80}\n"
-            self._print(error_msg, force=True)
-
-        return has_nan, grad_stats
-
-    def check_parameters(self, model: nn.Module, step: int,
-                        detailed: bool = False) -> Tuple[bool, Dict[str, float]]:
-        """
-        Check all parameters in the model for NaN/Inf.
-
-        Args:
-            model: PyTorch model
-            step: Training step
-            detailed: Whether to check each parameter individually
-
-        Returns:
-            Tuple of (has_nan_or_inf, param_stats)
-        """
-        if not self.enabled:
-            return False, {}
-
-        has_nan = False
-        param_stats = {}
-        problematic_params = []
+        nan_layers = []
+        inf_layers = []
+        first_bad = None
 
         for name, param in model.named_parameters():
-            if torch.isnan(param).any() or torch.isinf(param).any():
-                has_nan = True
-                problematic_params.append(name)
+            p_nan = torch.isnan(param.data).any().item()
+            p_inf = torch.isinf(param.data).any().item()
+            if p_nan:
+                nan_layers.append(name)
+            if p_inf:
+                inf_layers.append(name)
+            if (p_nan or p_inf) and first_bad is None:
+                first_bad = name
 
-                if detailed:
-                    self._print(f"\n🚨 NaN/Inf in parameter: {name}", force=True)
-                    self._print(f"  Shape: {param.shape}", force=True)
-                    self._print(f"  Has NaN: {torch.isnan(param).any().item()}", force=True)
-                    self._print(f"  Has Inf: {torch.isinf(param).any().item()}", force=True)
+        has_issue = len(nan_layers) > 0 or len(inf_layers) > 0
+        if has_issue:
+            msg = f"\n{'='*80}\n"
+            msg += f"WEIGHT CHECK FAILED — {context} (step {step})\n"
+            if nan_layers:
+                msg += f"  Layers with NaN: {len(nan_layers)}\n"
+                for n in nan_layers[:5]:
+                    msg += f"    - {n}\n"
+                if len(nan_layers) > 5:
+                    msg += f"    ... and {len(nan_layers) - 5} more\n"
+            if inf_layers:
+                msg += f"  Layers with Inf: {len(inf_layers)}\n"
+                for n in inf_layers[:5]:
+                    msg += f"    - {n}\n"
+                if len(inf_layers) > 5:
+                    msg += f"    ... and {len(inf_layers) - 5} more\n"
+            msg += f"  First bad layer: {first_bad}\n"
+            msg += f"{'='*80}\n"
+            self._print(msg, force=True)
 
-            # Collect parameter statistics
-            valid_mask = ~(torch.isnan(param) | torch.isinf(param))
-            if valid_mask.any():
-                valid_param = param[valid_mask]
-                param_stats[name] = {
-                    'min': valid_param.min().item(),
-                    'max': valid_param.max().item(),
-                    'mean': valid_param.mean().item(),
-                    'std': valid_param.std().item(),
-                    'norm': valid_param.norm().item()
-                }
+        return has_issue, first_bad
 
-        if has_nan:
-            error_msg = f"\n{'='*80}\n"
-            error_msg += f"🚨 NaN/Inf DETECTED in Parameters at Step {step}\n"
-            error_msg += f"Problematic parameters ({len(problematic_params)}):\n"
-            for pname in problematic_params[:10]:  # Show first 10
-                error_msg += f"  - {pname}\n"
-            if len(problematic_params) > 10:
-                error_msg += f"  ... and {len(problematic_params) - 10} more\n"
-            error_msg += f"{'='*80}\n"
-            self._print(error_msg, force=True)
+    # ── Stage 2: Loss check + diagnostic replay ────────────────────────
 
-        return has_nan, param_stats
-
-    def print_gradient_summary(self, grad_stats: Dict[str, Dict[str, float]],
-                              top_k: int = 10):
-        """Print summary of gradient statistics, sorted by norm."""
-        if not self.verbose or self.rank != 0:
-            return
-
-        if not grad_stats:
-            return
-
-        # Sort by gradient norm
-        sorted_grads = sorted(grad_stats.items(),
-                             key=lambda x: abs(x[1]['norm']),
-                             reverse=True)
-
-        print(f"\n{'='*80}")
-        print(f"Gradient Summary (Top {top_k} by norm):")
-        print(f"{'='*80}")
-        print(f"{'Parameter':<50} {'Norm':>12} {'Mean':>12} {'Max':>12}")
-        print(f"{'-'*80}")
-
-        for name, stats in sorted_grads[:top_k]:
-            print(f"{name:<50} {stats['norm']:>12.6e} {stats['mean']:>12.6e} {stats['max']:>12.6e}")
-
-        print(f"{'='*80}\n")
-
-    def full_check(self, model: nn.Module, outputs: Optional[torch.Tensor],
-                   loss: Optional[torch.Tensor], step: int,
-                   micro_step: Optional[int] = None,
-                   check_grads: bool = True, check_params: bool = False) -> bool:
-        """
-        Perform a full NaN check on all components.
-
-        Args:
-            model: PyTorch model
-            outputs: Model outputs (can be None)
-            loss: Loss value (can be None)
-            step: Training step
-            micro_step: Micro step (for gradient accumulation)
-            check_grads: Whether to check gradients
-            check_params: Whether to check parameters
-
-        Returns:
-            True if any NaN/Inf detected, False otherwise
-        """
+    def check_loss_nan(self, loss: torch.Tensor, step: int,
+                       micro_step: int) -> bool:
+        """Check loss for NaN and Inf separately. Returns True if bad."""
         if not self.enabled:
             return False
 
-        has_issue = False
+        has_nan = torch.isnan(loss).any().item()
+        has_inf = torch.isinf(loss).any().item()
 
-        # Check outputs
-        if outputs is not None:
-            if self.check_model_outputs(outputs, step, micro_step):
-                has_issue = True
+        if has_nan:
+            self._print(f"\nLoss is NaN at step {step}, micro_step {micro_step}", force=True)
+        if has_inf:
+            self._print(f"\nLoss is Inf at step {step}, micro_step {micro_step}", force=True)
 
-        # Check loss
-        if loss is not None:
-            if self.check_loss(loss, step, micro_step):
-                has_issue = True
+        return has_nan or has_inf
 
-        # Check gradients
-        if check_grads:
-            has_grad_issue, grad_stats = self.check_gradients(model, step, detailed=True)
-            if has_grad_issue:
-                has_issue = True
-            elif self.verbose and self.rank == 0:
-                self.print_gradient_summary(grad_stats, top_k=5)
+    def diagnostic_forward_replay(self, raw_model: nn.Module,
+                                  inputs: torch.Tensor, targets: torch.Tensor,
+                                  step: int, micro_step: int,
+                                  use_bf16: bool = True):
+        """Run a diagnostic forward pass through the raw (uncompiled) model
+        with per-layer hooks to find the FIRST layer that produces NaN/Inf.
 
-        # Check parameters
-        if check_params:
-            has_param_issue, _ = self.check_parameters(model, step, detailed=True)
-            if has_param_issue:
-                has_issue = True
+        Only runs on rank 0. Safe to call on other ranks (no-op).
+        """
+        if self.rank != 0:
+            return
 
-        return has_issue
+        self._print(f"\n{'='*80}", force=True)
+        self._print(f"DIAGNOSTIC REPLAY — step {step}, micro_step {micro_step}", force=True)
+        self._print(f"{'='*80}", force=True)
 
+        self._first_nan_layer = None
+        hooks = register_nan_hook(raw_model, self, step)
+
+        try:
+            with torch.no_grad():
+                with torch.amp.autocast(device_type='cuda', dtype=torch.bfloat16, enabled=use_bf16):
+                    raw_model(inputs, targets=targets)
+
+            if self._first_nan_layer is None:
+                self._print("Diagnostic replay: no NaN/Inf detected in activations "
+                            "(may be non-deterministic or in loss computation only).", force=True)
+            else:
+                self._print(f"\nFirst bad layer: {self._first_nan_layer}", force=True)
+        finally:
+            remove_hooks(hooks)
+            self._first_nan_layer = None
+
+    # ── Stage 3: Gradient check ────────────────────────────────────────
+
+    def check_all_gradients(self, model: nn.Module,
+                            step: int) -> Tuple[bool, Optional[str]]:
+        """Check all gradients for NaN/Inf.
+
+        Finds the DEEPEST layer (highest index) with bad gradients — this is
+        the source in backprop since NaN propagates from deep to shallow.
+
+        Returns:
+            (has_issue, deepest_bad_layer_name)
+        """
+        if not self.enabled:
+            return False, None
+
+        nan_layers = []
+        inf_layers = []
+        deepest_bad = None
+
+        for name, param in model.named_parameters():
+            if param.grad is None:
+                continue
+            g_nan = torch.isnan(param.grad).any().item()
+            g_inf = torch.isinf(param.grad).any().item()
+            if g_nan:
+                nan_layers.append(name)
+            if g_inf:
+                inf_layers.append(name)
+            if g_nan or g_inf:
+                deepest_bad = name  # last one wins = deepest layer
+
+        has_issue = len(nan_layers) > 0 or len(inf_layers) > 0
+        if has_issue:
+            msg = f"\n{'='*80}\n"
+            msg += f"GRADIENT CHECK FAILED at step {step}\n"
+            if nan_layers:
+                msg += f"  Layers with NaN grads: {len(nan_layers)}\n"
+                for n in nan_layers[:5]:
+                    msg += f"    - {n}\n"
+                if len(nan_layers) > 5:
+                    msg += f"    ... and {len(nan_layers) - 5} more\n"
+            if inf_layers:
+                msg += f"  Layers with Inf grads: {len(inf_layers)}\n"
+                for n in inf_layers[:5]:
+                    msg += f"    - {n}\n"
+                if len(inf_layers) > 5:
+                    msg += f"    ... and {len(inf_layers) - 5} more\n"
+            msg += f"  Deepest (source) layer: {deepest_bad}\n"
+            msg += f"{'='*80}\n"
+            self._print(msg, force=True)
+
+        return has_issue, deepest_bad
+
+
+# ── Hook registration for diagnostic replay ────────────────────────────
 
 def register_nan_hook(model: nn.Module, detector: NaNDetector, step: int):
-    """
-    Register forward and backward hooks to detect NaN in activations and gradients.
-
-    Args:
-        model: PyTorch model
-        detector: NaNDetector instance
-        step: Current training step
-    """
+    """Register forward hooks on all modules to detect first NaN/Inf layer."""
     hooks = []
-    hook_count = 0
-
-    # Print info about hook registration
-    if detector.rank == 0:
-        print(f"\n{'='*80}")
-        print(f"Registering NaN detection hooks for all layers...")
-        print(f"{'='*80}")
-
-        # Print first 20 modules that will be hooked
-        print(f"\nFirst 20 modules that will be monitored:")
-        for i, (name, module) in enumerate(model.named_modules()):
-            if i < 20:
-                module_class = module.__class__.__name__
-                print(f"  {i+1}. {name if name else '(root)'} [{module_class}]")
-            else:
-                break
-
-        total_modules = sum(1 for _ in model.named_modules())
-        if total_modules > 20:
-            print(f"  ... and {total_modules - 20} more modules")
-        print()
 
     def make_forward_hook(layer_name):
-        """Create a forward hook with the layer name captured in closure."""
         def forward_hook(module, input, output):
-            """Check outputs of each layer."""
+            # Stop checking after we found the first bad layer
+            if detector._first_nan_layer is not None:
+                return
+
             module_class = module.__class__.__name__
-            # Use full layer name, not just class name
             full_name = f"{layer_name} [{module_class}]" if layer_name else f"[{module_class}]"
 
+            tensors_to_check = []
             if isinstance(output, torch.Tensor):
-                # Check for NaN
-                has_nan = detector.check_tensor(output, f"Activation: {full_name}", step)
-
-                if has_nan:
-                    # Print input information when NaN detected
-                    if isinstance(input, tuple) and len(input) > 0:
-                        if isinstance(input[0], torch.Tensor):
-                            print(f"  Input[0] shape: {input[0].shape}")
-                            print(f"  Input[0] has NaN: {torch.isnan(input[0]).any().item()}")
-                            if not torch.isnan(input[0]).any():
-                                print(f"  Input[0] max: {input[0].abs().max().item():.6e}")
-                                print(f"  Input[0] mean: {input[0].abs().mean().item():.6e}")
-                    elif isinstance(input, torch.Tensor):
-                        print(f"  Input shape: {input.shape}")
-                        print(f"  Input has NaN: {torch.isnan(input).any().item()}")
-                        if not torch.isnan(input).any():
-                            print(f"  Input max: {input.abs().max().item():.6e}")
-                            print(f"  Input mean: {input.abs().mean().item():.6e}")
-
-                # Track value ranges on step 0 for key layers (even without NaN)
-                elif step == 0 and detector.verbose and detector.rank == 0:
-                    # Only track specific layer types to avoid spam
-                    if any(keyword in layer_name for keyword in ['attn.c_proj', 'mlp.c_proj', 'h.0.', 'h.1.', 'h.6.', 'h.7.', 'wte']):
-                        max_val = output.abs().max().item()
-                        mean_val = output.abs().mean().item()
-                        if max_val > 10:  # Only print if values are getting large
-                            print(f"📊 Value range in {full_name}: max={max_val:.2e}, mean={mean_val:.2e}")
-
+                tensors_to_check.append(("output", output))
             elif isinstance(output, tuple):
-                # Handle multiple outputs
                 for i, out in enumerate(output):
                     if isinstance(out, torch.Tensor):
-                        detector.check_tensor(out, f"Activation: {full_name} (output_{i})", step)
+                        tensors_to_check.append((f"output_{i}", out))
+
+            for label, t in tensors_to_check:
+                has_nan = torch.isnan(t).any().item()
+                has_inf = torch.isinf(t).any().item()
+
+                if has_nan or has_inf:
+                    detector._first_nan_layer = full_name
+
+                    nan_count = torch.isnan(t).sum().item()
+                    inf_count = torch.isinf(t).sum().item()
+
+                    detector._print(f"\n  FIRST BAD ACTIVATION: {full_name} ({label})", force=True)
+                    detector._print(f"    Shape: {t.shape}, dtype: {t.dtype}", force=True)
+                    detector._print(f"    NaN count: {nan_count}, Inf count: {inf_count}", force=True)
+
+                    # Report input statistics to diagnose whether this layer CREATED the NaN
+                    if isinstance(input, tuple) and len(input) > 0 and isinstance(input[0], torch.Tensor):
+                        inp = input[0]
+                        inp_nan = torch.isnan(inp).any().item()
+                        inp_inf = torch.isinf(inp).any().item()
+                        detector._print(f"    Input[0] shape: {inp.shape}", force=True)
+                        detector._print(f"    Input[0] has NaN: {inp_nan}, has Inf: {inp_inf}", force=True)
+                        if not inp_nan and not inp_inf:
+                            detector._print(f"    Input[0] abs max: {inp.abs().max().item():.6e}, "
+                                            f"abs mean: {inp.abs().mean().item():.6e}", force=True)
+                            detector._print(f"    --> This layer CREATED the NaN/Inf (input was clean)", force=True)
+                        else:
+                            detector._print(f"    --> Input already contained NaN/Inf (propagated from earlier)", force=True)
+                    elif isinstance(input, torch.Tensor):
+                        inp_nan = torch.isnan(input).any().item()
+                        inp_inf = torch.isinf(input).any().item()
+                        detector._print(f"    Input shape: {input.shape}", force=True)
+                        detector._print(f"    Input has NaN: {inp_nan}, has Inf: {inp_inf}", force=True)
+
+                    return  # stop checking other outputs of this layer
         return forward_hook
 
-    def make_backward_hook(layer_name):
-        """Create a backward hook with the layer name captured in closure."""
-        def backward_hook(module, grad_input, grad_output):
-            """Check gradients flowing backward through each layer."""
-            module_class = module.__class__.__name__
-            full_name = f"{layer_name} [{module_class}]" if layer_name else f"[{module_class}]"
-
-            if grad_output is not None and len(grad_output) > 0:
-                if isinstance(grad_output[0], torch.Tensor):
-                    detector.check_tensor(grad_output[0], f"Grad Output: {full_name}", step)
-        return backward_hook
-
-    # Register hooks for all modules including the root
     for name, module in model.named_modules():
-        # Register forward hook
         hooks.append(module.register_forward_hook(make_forward_hook(name)))
-        # Register backward hook
-        hooks.append(module.register_full_backward_hook(make_backward_hook(name)))
-        hook_count += 1
-
-    if detector.rank == 0:
-        print(f"Registered hooks on {hook_count} modules")
-        print(f"{'='*80}\n")
 
     return hooks
 
