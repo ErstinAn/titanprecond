@@ -46,7 +46,7 @@ parameters:
   optimizer:
     values: ['RSSGD']
   optimizer.learning_rate:
-    values: [0.007, 0.01, 0.03, 0.05]
+    values: [0.007, 0.03, 0.05]
   optimizer.constraint_type:
     values: ['frob']
   optimizer.radius_scale:
