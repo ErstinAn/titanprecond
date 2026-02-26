@@ -10,7 +10,7 @@ NaN Detection Pipeline for Training
 
 import torch
 import torch.nn as nn
-from typing import Optional, List, Tuple
+from typing import Optional, List, Tuple, Callable
 
 
 class NaNDetector:
@@ -149,7 +149,8 @@ class NaNDetector:
     def diagnostic_forward_replay(self, raw_model: nn.Module,
                                   inputs: torch.Tensor, targets: torch.Tensor,
                                   step: int, micro_step: int,
-                                  use_bf16: bool = True):
+                                  use_bf16: bool = True,
+                                  max_replay_batch: int = 4):
         """Run a diagnostic forward pass through the raw (uncompiled) model
         with per-layer hooks to find the FIRST layer that produces NaN/Inf.
 
@@ -158,12 +159,19 @@ class NaNDetector:
         if self.rank != 0:
             return
 
+        # Truncate batch to avoid OOM (NaN is weight-caused, not data-specific)
+        if inputs.size(0) > max_replay_batch:
+            inputs = inputs[:max_replay_batch]
+            targets = targets[:max_replay_batch]
+
         self._print(f"\n{'='*80}", force=True)
         self._print(f"DIAGNOSTIC REPLAY — step {step}, micro_step {micro_step}", force=True)
         self._print(f"{'='*80}", force=True)
 
         self._first_nan_layer = None
         hooks = register_nan_hook(raw_model, self, step)
+        check_fn, report_fn = self._make_functional_nan_checker(step)
+        _set_functional_nan_hooks(raw_model, check_fn, report_fn)
 
         try:
             with torch.no_grad():
@@ -177,7 +185,51 @@ class NaNDetector:
                 self._print(f"\nFirst bad layer: {self._first_nan_layer}", force=True)
         finally:
             remove_hooks(hooks)
+            _clear_functional_nan_hooks(raw_model)
             self._first_nan_layer = None
+
+    # ── Functional-op NaN checker for diagnostic replay ─────────────────
+
+    def _make_functional_nan_checker(self, step: int):
+        """Create (check_fn, report_fn) for functional-op NaN detection.
+
+        check_fn(tensor, label) -> bool: Returns True if NaN/Inf found.
+        report_fn(msg): Prints a message via self._print.
+        """
+        detector = self
+
+        def check_fn(tensor: torch.Tensor, label: str) -> bool:
+            if detector._first_nan_layer is not None:
+                return False  # already found first NaN, stop checking
+
+            has_nan = torch.isnan(tensor).any().item()
+            has_inf = torch.isinf(tensor).any().item()
+            if not (has_nan or has_inf):
+                return False
+
+            detector._first_nan_layer = f"[functional] {label}"
+
+            nan_count = torch.isnan(tensor).sum().item()
+            inf_count = torch.isinf(tensor).sum().item()
+
+            detector._print(f"\n  FIRST BAD ACTIVATION (functional op): {label}", force=True)
+            detector._print(f"    Shape: {tensor.shape}, dtype: {tensor.dtype}", force=True)
+            detector._print(f"    NaN count: {nan_count}/{tensor.numel()}, "
+                            f"Inf count: {inf_count}/{tensor.numel()}", force=True)
+
+            valid_mask = ~(torch.isnan(tensor) | torch.isinf(tensor))
+            if valid_mask.any():
+                valid = tensor[valid_mask]
+                detector._print(f"    Valid values — abs max: {valid.abs().max().item():.3e}, "
+                                f"abs mean: {valid.abs().mean().item():.3e}", force=True)
+            else:
+                detector._print(f"    ALL values are NaN/Inf!", force=True)
+            return True
+
+        def report_fn(msg: str):
+            detector._print(msg, force=True)
+
+        return check_fn, report_fn
 
     # ── Stage 3: Gradient check ────────────────────────────────────────
 
@@ -302,3 +354,34 @@ def remove_hooks(hooks: List):
     """Remove all registered hooks."""
     for hook in hooks:
         hook.remove()
+
+
+# ── Functional-op hook wiring ───────────────────────────────────────────
+
+def _set_functional_nan_hooks(model: nn.Module, check_fn: Callable, report_fn: Callable):
+    """Set class-level _nan_check_fn on CausalSelfAttention and MLP,
+    and per-instance _nan_diag_prefix via named_modules."""
+    from src.model.gpt_model import CausalSelfAttention, MLP
+
+    CausalSelfAttention._nan_check_fn = check_fn
+    CausalSelfAttention._nan_report_fn = report_fn
+    MLP._nan_check_fn = check_fn
+
+    for name, module in model.named_modules():
+        if isinstance(module, CausalSelfAttention):
+            module._nan_diag_prefix = name
+        elif isinstance(module, MLP):
+            module._nan_diag_prefix = name
+
+
+def _clear_functional_nan_hooks(model: nn.Module):
+    """Reset class-level hooks and per-instance prefixes."""
+    from src.model.gpt_model import CausalSelfAttention, MLP
+
+    CausalSelfAttention._nan_check_fn = None
+    CausalSelfAttention._nan_report_fn = None
+    MLP._nan_check_fn = None
+
+    for _, module in model.named_modules():
+        if isinstance(module, (CausalSelfAttention, MLP)):
+            module._nan_diag_prefix = ""
