@@ -18,12 +18,12 @@ command:
   - 'dataset=openwebtext'
   - 'model=gpt2_medium'
   - 'train.train_steps=8500' 
-  - 'train.batch_size=128' 
-  - 'train.gradient_accumulation_steps=2' 
+  - 'train.batch_size=32' 
+  - 'train.gradient_accumulation_steps=8' 
   - 'train.val_iters=850'      # Validate every 2400 steps (10 validations over 24000 steps)
   - 'train.test_batch_size=128'  # Match training batch_size for memory consistency
   - 'train.wandb_project="355M|QWEN|Token8.9B|bf16"' 
-  - 'dataset.dataset_path="/home/jasonjx/data"'  # should be "/home/jasonjx/data"
+  - 'dataset.dataset_path="/mnt/disks/local/ka56_workspace/data"'  # should be "/home/jasonjx/data"
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'
@@ -44,9 +44,9 @@ metric:
 
 parameters:
   optimizer:
-    values: ['RSSGD']
+    values: ['MuonH']
   optimizer.learning_rate:
-    values: [0.007, 0.03, 0.05]
+    values: [0.03]
   optimizer.constraint_type:
     values: ['frob']
   optimizer.radius_scale:
@@ -58,5 +58,5 @@ parameters:
   train.global_clip_value:
     values: [0.0]
 
-name: RSSGD:frob_radius:1.0_LRsweep
+name: MuonH:frob_radius:1.0_lr:0.03
 project: 355M|QWEN|Token8.9B|bs1024|bf16

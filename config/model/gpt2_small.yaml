@@ -4,7 +4,7 @@ n_layers: 12
 n_head: 6
 block_size: 1024
 n_embd: 768
-normalize_layer: True
+normalize_layer: "pre-norm"
 QK_norm: False
 weight_tie: True
 vocab_size: ${dataset.vocab_size}

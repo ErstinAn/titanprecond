@@ -48,37 +48,9 @@ def repeat_kv(x, n_rep):
     )
 
 
-def _diagnose_sdpa(q, k, v, check_fn, report_fn, prefix, head_dim):
-    """Lightweight SDPA diagnosis: sample one batch element + one head to avoid B*H*T*T memory."""
-    check_fn(q, f"{prefix} | SDPA input Q")
-    check_fn(k, f"{prefix} | SDPA input K")
-    check_fn(v, f"{prefix} | SDPA input V")
-    # Sample first batch element, first head for score analysis
-    q_sample = q[0, 0].float()  # (T, D)
-    k_sample = k[0, 0].float()  # (T, D)
-    scores = q_sample @ k_sample.T / math.sqrt(head_dim)
-    s_nan = torch.isnan(scores).any().item()
-    s_inf = torch.isinf(scores).any().item()
-    valid_mask = ~(torch.isnan(scores) | torch.isinf(scores))
-    if valid_mask.any():
-        s_min = scores[valid_mask].min().item()
-        s_max = scores[valid_mask].max().item()
-        report_fn(f"    [SDPA] scores NaN: {s_nan}, Inf: {s_inf}, score range: [{s_min:.2e}, {s_max:.2e}]")
-    else:
-        report_fn(f"    [SDPA] scores NaN: {s_nan}, Inf: {s_inf}, ALL scores NaN/Inf")
-    if s_inf:
-        report_fn(f"    [SDPA] --> Overflow in attention scores")
-    report_fn(f"    [SDPA] Q abs max: {q[0,0].float().abs().max().item():.3e}, "
-              f"K abs max: {k[0,0].float().abs().max().item():.3e}")
-
-
 class CausalSelfAttention(nn.Module):
-    _nan_check_fn = None
-    _nan_report_fn = None
-
     def __init__(self, config, layer_idx):
         super().__init__()
-        self._nan_diag_prefix = ""
         self.layer_idx = layer_idx
         self.n_head = config.n_head
         self.n_kv_head = config.n_kv_head
@@ -103,15 +75,8 @@ class CausalSelfAttention(nn.Module):
         # Apply Rotary Embeddings to queries and keys to get relative positional encoding
         cos, sin = cos_sin
         q, k = apply_rotary_emb(q, cos, sin), apply_rotary_emb(k, cos, sin) # QK rotary embedding
-        chk = self._nan_check_fn
-        if chk is not None:
-            chk(q, f"{self._nan_diag_prefix} | apply_rotary_emb(q)")
-            chk(k, f"{self._nan_diag_prefix} | apply_rotary_emb(k)")
         if self.QK_norm:
             q, k = norm(q), norm(k) # QK norm
-            if chk is not None:
-                chk(q, f"{self._nan_diag_prefix} | QK_norm(q)")
-                chk(k, f"{self._nan_diag_prefix} | QK_norm(k)")
         q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2) # make head be batch dim, i.e. (B, T, H, D) -> (B, H, T, D)
 
         # Apply KV cache: insert current k,v into cache, get the full view so far
@@ -144,10 +109,6 @@ class CausalSelfAttention(nn.Module):
             attn_mask[:, prefix_len:] = torch.tril(torch.ones((Tq, Tq), dtype=torch.bool, device=q.device))
             y = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
 
-        # Check SDPA output for NaN/Inf
-        if chk is not None and chk(y, f"{self._nan_diag_prefix} | F.scaled_dot_product_attention output"):
-            _diagnose_sdpa(q, k, v, chk, self._nan_report_fn, self._nan_diag_prefix, self.head_dim)
-
         # Re-assemble the heads side by side and project back to residual stream
         y = y.transpose(1, 2).contiguous().view(B, T, -1)
         y = self.c_Aproj(y)
@@ -155,11 +116,8 @@ class CausalSelfAttention(nn.Module):
 
 
 class MLP(nn.Module):
-    _nan_check_fn = None
-
     def __init__(self, config):
         super().__init__()
-        self._nan_diag_prefix = ""
         # SwiGLU: uses two projections to hidden dimension, one for gate and one for values
         hidden_dim = round((8 * config.n_embd) / 3)  # SwiGLU hidden dim
         self.c_fc = nn.Linear(config.n_embd, hidden_dim, bias=False)  # gate projection
@@ -172,9 +130,6 @@ class MLP(nn.Module):
         gate = self.silu(self.c_fc(x))  # apply SiLU (Swish) activation to gate
         up = self.c_fc2(x)  # no activation on up projection
         x = gate * up  # element-wise multiplication (gating mechanism)
-        chk = self._nan_check_fn
-        if chk is not None:
-            chk(x, f"{self._nan_diag_prefix} | gate * up (SwiGLU)")
         x = self.c_Mproj(x)  # project back down to model dimension
         return x
 
