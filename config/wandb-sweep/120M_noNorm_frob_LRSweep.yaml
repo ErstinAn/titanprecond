@@ -16,17 +16,18 @@ command:
   - 'dataset=openwebtext'
   - 'model=gpt2_small'
   - 'train.train_steps=3600' # should be 3600
-  - 'train.batch_size=256' # should be 256
+  - 'train.batch_size=128' # should be 256
   - 'train.wandb_project="123M|QWEN|noNorm|Token3.77B|bs1024|bf16"' 
-  - 'dataset.dataset_path="/home/jasonjx/data"' 
+  - 'dataset.dataset_path="/mnt/disks/local/ka56_workspace/data"'  # /home/jasonjx/data 
   - 'train.verbose=False'
   - 'train.monitor_enabled=False' #should be true
   - 'train.DDP=True'
   - 'train.use_bf16=True'
   - 'train.monitor_interval=360'
-  - 'enable_nan_detection=True'
+  - 'train.enable_nan_detection=True'
   - 'model.normalize_layer="no-norm"' 
   - 'model.QK_norm=True'
+  - 'model.activation="gelu"'
   - 'train.warmup_steps=360' # should be 360
   - 'train.warmup_factor=1e-3'
   - ${args_no_hyphens}
@@ -46,7 +47,7 @@ parameters:
   optimizer.qkv_split:
     values: [False]
   optimizer.learning_rate:
-    values: [7e-3, 1e-2]
+    values: [3e-2]
   optimizer.weight_decay:
     values: [0.0]
   optimizer.radius_scale:
@@ -59,5 +60,5 @@ parameters:
     values: [4]
   
 
-name: frob_LR_sweep
+name: GELU_nan_detection
 project: bebug

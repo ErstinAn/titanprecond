@@ -17,18 +17,28 @@ class NaNDetector:
     """NaN/Inf detection system for training debugging."""
 
     def __init__(self, enabled: bool = True, verbose: bool = True, rank: int = 0,
-                 log_file: Optional[str] = None):
+                 log_file: Optional[str] = None, heartbeat_interval: int = 100):
         self.enabled = enabled
         self.verbose = verbose
         self.rank = rank
+        self.heartbeat_interval = heartbeat_interval
+        self._step_count = 0
         self._first_nan_layer = None  # set during diagnostic replay
         self._log_fh = None
         if log_file is not None and rank == 0:
             self._log_fh = open(log_file, 'w')
 
     def _print(self, msg: str, force: bool = False):
-        """Print message only on rank 0 if verbose or forced."""
-        if (self.verbose or force) and self.rank == 0:
+        """Print message. force=True prints on ALL ranks with [Rank N] prefix."""
+        if force:
+            # Error/diagnostic: print on ALL ranks with rank prefix
+            prefixed = f"[Rank {self.rank}] {msg}"
+            print(prefixed, flush=True)
+            if self._log_fh is not None:
+                self._log_fh.write(prefixed + '\n')
+                self._log_fh.flush()
+        elif self.verbose and self.rank == 0:
+            # Routine: rank 0 only
             print(msg, flush=True)
             if self._log_fh is not None:
                 self._log_fh.write(msg + '\n')
@@ -74,6 +84,47 @@ class NaNDetector:
             return True
 
         return False
+
+    def report_step_ok(self, step: int):
+        """Print a heartbeat every `heartbeat_interval` steps to confirm the detector is active."""
+        if not self.enabled:
+            return
+        self._step_count += 1
+        if self._step_count % self.heartbeat_interval == 0:
+            self._print(f"[NaN Detector] Step {step}: all 4 checks passed", force=False)
+
+    def emergency_dump(self, model: nn.Module, step: int, context: str, exception: Exception):
+        """Called from except blocks when backward/optimizer crashes.
+
+        Runs weight and gradient checks to capture whatever diagnostic data
+        is available, then prints exception info. Uses force=True to ensure
+        output regardless of verbose setting.
+        """
+        if not self.enabled:
+            return
+
+        self._print(f"\n{'='*80}", force=True)
+        self._print(f"EMERGENCY DUMP — {context} (step {step})", force=True)
+        self._print(f"Exception: {type(exception).__name__}: {exception}", force=True)
+        self._print(f"{'='*80}", force=True)
+
+        # Check weights
+        try:
+            self.check_all_weights(model, step, f"emergency dump ({context})")
+        except Exception as inner:
+            self._print(f"  [emergency_dump] Weight check itself failed: {inner}", force=True)
+
+        # Check gradients if they exist
+        try:
+            has_any_grad = any(p.grad is not None for p in model.parameters())
+            if has_any_grad:
+                self.check_all_gradients(model, step)
+            else:
+                self._print("  No gradients available to check.", force=True)
+        except Exception as inner:
+            self._print(f"  [emergency_dump] Gradient check itself failed: {inner}", force=True)
+
+        self._print(f"{'='*80}\n", force=True)
 
     # ── Stage 1 & 4: Weight check ──────────────────────────────────────
 
@@ -153,14 +204,13 @@ class NaNDetector:
         """Run a diagnostic forward pass through the raw (uncompiled) model
         with per-layer hooks to find the FIRST layer that produces NaN/Inf.
 
-        Only runs on rank 0. Safe to call on other ranks (no-op).
+        Runs on the detecting rank so it can replay its own inputs.
         """
-        if self.rank != 0:
-            return
-
         self._print(f"\n{'='*80}", force=True)
         self._print(f"DIAGNOSTIC REPLAY — step {step}, micro_step {micro_step}", force=True)
         self._print(f"{'='*80}", force=True)
+
+        torch.cuda.empty_cache()
 
         self._first_nan_layer = None
         hooks = register_nan_hook(raw_model, self, step)
@@ -175,6 +225,9 @@ class NaNDetector:
                             "(may be non-deterministic or in loss computation only).", force=True)
             else:
                 self._print(f"\nFirst bad layer: {self._first_nan_layer}", force=True)
+        except torch.OutOfMemoryError:
+            self._print("\n  WARNING: Diagnostic replay ran out of GPU memory. "
+                        "Skipping replay — NaN/loss info above is still valid.", force=True)
         finally:
             remove_hooks(hooks)
             self._first_nan_layer = None
@@ -271,23 +324,31 @@ def register_nan_hook(model: nn.Module, detector: NaNDetector, step: int):
                     detector._print(f"    NaN count: {nan_count}, Inf count: {inf_count}", force=True)
 
                     # Report input statistics to diagnose whether this layer CREATED the NaN
-                    if isinstance(input, tuple) and len(input) > 0 and isinstance(input[0], torch.Tensor):
-                        inp = input[0]
+                    any_input_bad = False
+                    input_tensors = []
+                    if isinstance(input, tuple):
+                        for idx, inp in enumerate(input):
+                            if isinstance(inp, torch.Tensor):
+                                input_tensors.append((f"Input[{idx}]", inp))
+                    elif isinstance(input, torch.Tensor):
+                        input_tensors.append(("Input", input))
+
+                    for inp_label, inp in input_tensors:
                         inp_nan = torch.isnan(inp).any().item()
                         inp_inf = torch.isinf(inp).any().item()
-                        detector._print(f"    Input[0] shape: {inp.shape}", force=True)
-                        detector._print(f"    Input[0] has NaN: {inp_nan}, has Inf: {inp_inf}", force=True)
+                        detector._print(f"    {inp_label} shape: {inp.shape}", force=True)
+                        detector._print(f"    {inp_label} has NaN: {inp_nan}, has Inf: {inp_inf}", force=True)
                         if not inp_nan and not inp_inf:
-                            detector._print(f"    Input[0] abs max: {inp.abs().max().item():.6e}, "
+                            detector._print(f"    {inp_label} abs max: {inp.abs().max().item():.6e}, "
                                             f"abs mean: {inp.abs().mean().item():.6e}", force=True)
-                            detector._print(f"    --> This layer CREATED the NaN/Inf (input was clean)", force=True)
+                        else:
+                            any_input_bad = True
+
+                    if input_tensors:
+                        if not any_input_bad:
+                            detector._print(f"    --> This layer CREATED the NaN/Inf (all inputs were clean)", force=True)
                         else:
                             detector._print(f"    --> Input already contained NaN/Inf (propagated from earlier)", force=True)
-                    elif isinstance(input, torch.Tensor):
-                        inp_nan = torch.isnan(input).any().item()
-                        inp_inf = torch.isinf(input).any().item()
-                        detector._print(f"    Input shape: {input.shape}", force=True)
-                        detector._print(f"    Input has NaN: {inp_nan}, has Inf: {inp_inf}", force=True)
 
                     return  # stop checking other outputs of this layer
         return forward_hook

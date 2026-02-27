@@ -8,4 +8,5 @@ block_size: 256
 n_embd: 384
 dropout: 0.2
 bias: true
+activation: 'swiglu'
 vocab_size: ${dataset.vocab_size}

@@ -115,22 +115,41 @@ class CausalSelfAttention(nn.Module):
         return y
 
 
+class SwiGLUGate(nn.Module):
+    """Element-wise gate*up for SwiGLU, as module so NaN hooks can see it."""
+    def forward(self, gate, up):
+        return gate * up
+
+
 class MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
-        # SwiGLU: uses two projections to hidden dimension, one for gate and one for values
-        hidden_dim = round((8 * config.n_embd) / 3)  # SwiGLU hidden dim
-        self.c_fc = nn.Linear(config.n_embd, hidden_dim, bias=False)  # gate projection
-        self.c_fc2 = nn.Linear(config.n_embd, hidden_dim, bias=False)  # up projection
-        self.c_Mproj = nn.Linear(hidden_dim, config.n_embd, bias=False)  # down projection
-        self.silu = nn.SiLU()  # SiLU activation as module for hook registration
+        self.activation = getattr(config, 'activation', 'swiglu')
+
+        if self.activation == 'swiglu':
+            hidden_dim = round((8 * config.n_embd) / 3)  # SwiGLU hidden dim
+            self.c_fc = nn.Linear(config.n_embd, hidden_dim, bias=False)  # gate projection
+            self.c_fc2 = nn.Linear(config.n_embd, hidden_dim, bias=False)  # up projection
+            self.c_Mproj = nn.Linear(hidden_dim, config.n_embd, bias=False)  # down projection
+            self.silu = nn.SiLU()  # SiLU activation as module for hook registration
+            self.gate_mul = SwiGLUGate()
+        elif self.activation == 'gelu':
+            hidden_dim = 4 * config.n_embd
+            self.c_fc = nn.Linear(config.n_embd, hidden_dim, bias=False)
+            self.c_Mproj = nn.Linear(hidden_dim, config.n_embd, bias=False)
+        else:
+            raise ValueError(f"Unsupported activation: {self.activation}")
 
     def forward(self, x):
-        # SwiGLU: SiLU(gate) * up
-        gate = self.silu(self.c_fc(x))  # apply SiLU (Swish) activation to gate
-        up = self.c_fc2(x)  # no activation on up projection
-        x = gate * up  # element-wise multiplication (gating mechanism)
-        x = self.c_Mproj(x)  # project back down to model dimension
+        if self.activation == 'swiglu':
+            gate = self.silu(self.c_fc(x))
+            up = self.c_fc2(x)
+            x = self.gate_mul(gate, up)
+            x = self.c_Mproj(x)
+        else:  # gelu
+            x = self.c_fc(x)
+            x = F.gelu(x)
+            x = self.c_Mproj(x)
         return x
 
 
@@ -171,7 +190,8 @@ class GPT(nn.Module):
             "h": nn.ModuleList([Block(config, layer_idx) for layer_idx in range(config.n_layers)]),
         })
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
-        self.norm = nn.RMSNorm(config.n_embd, eps=1e-6) if config.normalize_layer == "pre-norm" else None
+        self.embed_norm = nn.RMSNorm(config.n_embd, eps=1e-6) if config.normalize_layer != "no-norm" else None
+        self.final_norm = nn.RMSNorm(config.n_embd, eps=1e-6)  # always applied before lm_head
         if config.weight_tie:
             self.lm_head.weight = self.transformer.wte.weight  # weight tying
         # To support meta device initialization, we init the rotary embeddings here, but it's fake
@@ -409,12 +429,11 @@ class GPT(nn.Module):
 
         # Forward the trunk of the Transformer
         x = self.transformer.wte(idx)
-        if self.config.normalize_layer == "pre-norm":
-            x = self.norm(x)
+        if self.embed_norm is not None:
+            x = self.embed_norm(x)
         for block in self.transformer.h:
             x = block(x, cos_sin, kv_cache)
-        if self.config.normalize_layer == "pre-norm":
-            x = self.norm(x)
+        x = self.final_norm(x)
 
         # Forward the lm_head (compute logits)
         softcap = 15.0 # default softcap value, can be tuned

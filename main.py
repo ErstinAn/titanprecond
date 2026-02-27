@@ -268,10 +268,18 @@ def main(cfg: DictConfig):
         # Determine if this is a monitoring step
         should_monitor_step = (monitor is not None and monitor.should_monitor(step))
 
-        # ① PRE-FORWARD WEIGHT CHECK
+        # ① PRE-FORWARD WEIGHT CHECK — collective
         if nan_detector.enabled:
             has_bad, _layer = nan_detector.check_all_weights(model, step, "BEFORE forward")
-            if has_bad:
+            if cfg.train.DDP:
+                _flag = torch.tensor([1.0 if has_bad else 0.0], device=device)
+                dist.all_reduce(_flag, op=dist.ReduceOp.MAX)
+                any_bad = _flag.item() > 0
+            else:
+                any_bad = has_bad
+            if any_bad:
+                if cfg.train.DDP:
+                    dist.barrier()
                 nan_detector.close()
                 sys.exit(1)
 
@@ -288,22 +296,45 @@ def main(cfg: DictConfig):
             # Scale loss for gradient accumulation
             loss = loss / cfg.train.gradient_accumulation_steps
 
-            # ② LOSS CHECK + DIAGNOSTIC REPLAY
-            if nan_detector.enabled and (torch.isnan(loss).any() or torch.isinf(loss).any()):
-                nan_detector.check_loss_nan(loss, step, micro_step)
-                raw_model = model.module._orig_mod if cfg.train.DDP else model._orig_mod
-                nan_detector.diagnostic_forward_replay(
-                    raw_model, inputs.detach().clone(), targets.detach().clone(),
-                    step, micro_step, use_bf16=cfg.train.use_bf16
-                )
-                nan_detector.check_all_weights(model, step, "at time of NaN loss")
-                nan_detector.close()
-                sys.exit(1)
+            # ② LOSS CHECK — collective (all ranks must participate in all_reduce)
+            if nan_detector.enabled:
+                local_loss_bad = (torch.isnan(loss).any().item() or torch.isinf(loss).any().item())
+                if cfg.train.DDP:
+                    _flag = torch.tensor([1.0 if local_loss_bad else 0.0], device=device)
+                    dist.all_reduce(_flag, op=dist.ReduceOp.MAX)
+                    any_loss_bad = _flag.item() > 0
+                else:
+                    any_loss_bad = local_loss_bad
+
+                if any_loss_bad:
+                    if local_loss_bad:
+                        # This rank detected NaN — run its own diagnosis
+                        nan_detector.check_loss_nan(loss, step, micro_step)
+                        replay_inputs = inputs.detach().clone()
+                        replay_targets = targets.detach().clone()
+                        del loss
+                        torch.cuda.empty_cache()
+                        raw_model = model.module._orig_mod if cfg.train.DDP else model._orig_mod
+                        nan_detector.diagnostic_forward_replay(
+                            raw_model, replay_inputs, replay_targets,
+                            step, micro_step, use_bf16=cfg.train.use_bf16
+                        )
+                        del replay_inputs, replay_targets
+                    nan_detector.check_all_weights(model, step, "at time of NaN loss")
+                    if cfg.train.DDP:
+                        dist.barrier()
+                    nan_detector.close()
+                    sys.exit(1)
 
             loss_acc += loss.detach()
 
             # Backward pass
-            loss.backward()
+            try:
+                loss.backward()
+            except Exception as e:
+                if nan_detector.enabled:
+                    nan_detector.emergency_dump(model, step, "during loss.backward()", e)
+                raise
 
         if should_monitor_step:
             monitor_inputs = inputs.detach()
@@ -315,10 +346,18 @@ def main(cfg: DictConfig):
         if cfg.train.global_clip_value != 0.0:
             torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.train.global_clip_value)
 
-        # ③ GRADIENT CHECK (after clipping, before optimizer.step())
+        # ③ GRADIENT CHECK — collective (after clipping, before optimizer.step())
         if nan_detector.enabled:
             has_bad_grads, _deepest = nan_detector.check_all_gradients(model, step)
-            if has_bad_grads:
+            if cfg.train.DDP:
+                _flag = torch.tensor([1.0 if has_bad_grads else 0.0], device=device)
+                dist.all_reduce(_flag, op=dist.ReduceOp.MAX)
+                any_bad_grads = _flag.item() > 0
+            else:
+                any_bad_grads = has_bad_grads
+            if any_bad_grads:
+                if cfg.train.DDP:
+                    dist.barrier()
                 nan_detector.close()
                 sys.exit(1)
 
@@ -351,14 +390,31 @@ def main(cfg: DictConfig):
             dist.barrier()
 
         # Optimizer step
-        optimizer_class.step()
+        try:
+            optimizer_class.step()
+        except Exception as e:
+            if nan_detector.enabled:
+                nan_detector.emergency_dump(model, step, "during optimizer.step()", e)
+            raise
 
-        # ④ POST-OPTIMIZER WEIGHT CHECK
+        # ④ POST-OPTIMIZER WEIGHT CHECK — collective
         if nan_detector.enabled:
             has_bad_weights, _layer = nan_detector.check_all_weights(model, step, "AFTER optimizer.step()")
-            if has_bad_weights:
+            if cfg.train.DDP:
+                _flag = torch.tensor([1.0 if has_bad_weights else 0.0], device=device)
+                dist.all_reduce(_flag, op=dist.ReduceOp.MAX)
+                any_bad_weights = _flag.item() > 0
+            else:
+                any_bad_weights = has_bad_weights
+            if any_bad_weights:
+                if cfg.train.DDP:
+                    dist.barrier()
                 nan_detector.close()
                 sys.exit(1)
+
+        # Heartbeat: confirm NaN detector is active and all checks passed
+        if nan_detector.enabled:
+            nan_detector.report_step_ok(step)
 
         optimizer_class.zero_grad(set_to_none=True)
         for lr_scheduler in lr_scheduler_list:

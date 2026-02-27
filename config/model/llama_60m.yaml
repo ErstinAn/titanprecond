@@ -8,4 +8,5 @@ block_size: 256
 n_embd: 512
 dropout: 0.0
 bias: False  # Llama uses RMSNorm, no bias
+activation: 'swiglu'
 vocab_size: ${dataset.vocab_size}
