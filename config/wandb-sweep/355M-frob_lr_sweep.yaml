@@ -44,9 +44,9 @@ metric:
 
 parameters:
   optimizer:
-    values: ['MuonH']
+    values: ['RSSGD']
   optimizer.learning_rate:
-    values: [0.03]
+    values: [0.01]
   optimizer.constraint_type:
     values: ['frob']
   optimizer.radius_scale:
@@ -58,5 +58,5 @@ parameters:
   train.global_clip_value:
     values: [0.0]
 
-name: MuonH:frob_radius:1.0_lr:0.03
+name: RSSGD:frob_radius:1.0_lr:0.01
 project: 355M|QWEN|Token8.9B|bs1024|bf16

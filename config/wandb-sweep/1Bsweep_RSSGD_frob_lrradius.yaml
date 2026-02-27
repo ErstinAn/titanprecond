@@ -15,25 +15,25 @@ command:
   - --nproc_per_node=4
   - ${program}
   - 'dataset=openwebtext'
-  - 'model=gpt2_1b'
-  - 'model.normalize_layer=True' 
-  - 'optimizer=RSSGD'
-  - 'train.train_steps=16000' 
-  - 'train.batch_size=48' 
-  - 'train.gradient_accumulation_steps=8' # should be 16
-  - 'train.val_iters=1600'      # Validate every 2400 steps (10 validations over 24000 steps)
-  - 'train.test_batch_size=48'  # Match training batch_size for memory consistency
-  - 'train.wandb_project="1B|QWEN|Token25B|bf16"'  
-  - 'dataset.dataset_path="/home/jasonjx/data"' # should be "/home/jasonjx/data" for 1B sweep
+  - 'model=gpt2_large'
+  - 'model.normalize_layer=pre-norm' 
+  - 'optimizer=muon'
+  - 'train.train_steps=24000' 
+  - 'train.batch_size=16' 
+  - 'train.gradient_accumulation_steps=16' # should be 16
+  - 'train.val_iters=2400'      # Validate every 2400 steps (10 validations over 24000 steps)
+  - 'train.test_batch_size=32'  # Match training batch_size for memory consistency
+  - 'train.wandb_project="1B|QWEN|Token25.17B|bf16"'  
+  - 'dataset.dataset_path="/mnt/disks/local/ka56_workspace/data"' # should be "/mnt/disks/local/ka56_workspace/data"， "/home/jasonjx/data" for 1B sweep
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'
   - 'train.use_bf16=True'
-  - 'train.monitor_interval=1600' # Monitor every 2400 steps (aligned with validation)
-  - 'train.warmup_steps=1600' 
+  - 'train.monitor_interval=2400' # Monitor every 2400 steps (aligned with validation)
+  - 'train.warmup_steps=2400' 
   - 'train.warmup_factor=1e-3'
-  - 'train.min_lr=1e-6'
-  - 'train.checkpoint.enabled=True'
+  - 'train.min_lr_ratio=0.02'
+  - 'train.checkpoint.enabled=False'
   - ${args_no_hyphens}
 # —————————————————— This is the hyperparams for tuning ——————————————————
 
@@ -42,14 +42,20 @@ metric:
   goal: minimize
 
 parameters:
-  optimizer.constraint_type:
-    values: ["frob"]
+  optimizer:
+    values: ['RSSGD']
   optimizer.learning_rate:
-    values: [0.01, 0.03, 0.05]
+    values: [7e-3, 0.01, 0.03, 0.05]
+  optimizer.constraint_type:
+    values: ['frob']
   optimizer.radius_scale:
     values: [1.0]
+  model.QK_norm:
+    values: [True]
+  model.n_kv_head:
+    values: [8]
   train.global_clip_value:
     values: [0.0]
 
-name: RSSGD_Frobenius_radius|LRsweep
-project: 1B|QWEN|Token25B|bf16
+name: RSSGD-frob|radius:1.0_LRsweep
+project: 1B|QWEN|Token25.17B|bs1024|bf16
