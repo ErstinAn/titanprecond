@@ -126,7 +126,7 @@ class MLP(nn.Module):
         super().__init__()
         self.activation = getattr(config, 'activation', 'swiglu')
 
-        if self.activation == 'swiglu':
+        if 'swiglu' in self.activation:
             hidden_dim = round((8 * config.n_embd) / 3)  # SwiGLU hidden dim
             self.c_fc = nn.Linear(config.n_embd, hidden_dim, bias=False)  # gate projection
             self.c_fc2 = nn.Linear(config.n_embd, hidden_dim, bias=False)  # up projection
@@ -146,7 +146,20 @@ class MLP(nn.Module):
             up = self.c_fc2(x)
             x = self.gate_mul(gate, up)
             x = self.c_Mproj(x)
-        else:  # gelu
+        elif self.activation == 'swiglu-norm':
+            gate = self.silu(self.c_fc(x))
+            up = self.c_fc2(x)
+            x = self.gate_mul(gate, up)
+            x = norm(x)
+            x = self.c_Mproj(x)
+        elif self.activation == 'norm-swiglu':
+            gate = self.silu(self.c_fc(x))
+            gate = norm(gate)
+            up = self.c_fc2(x)
+            up = norm(up)
+            x = self.gate_mul(gate, up)
+            x = self.c_Mproj(x)
+        elif self.activation == 'gelu':  # gelu
             x = self.c_fc(x)
             x = F.gelu(x)
             x = self.c_Mproj(x)
