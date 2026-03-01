@@ -152,6 +152,12 @@ class MLP(nn.Module):
             x = self.gate_mul(gate, up)
             x = norm(x)
             x = self.c_Mproj(x)
+        elif self.activation == 'gatednorm-swiglu':
+            gate = self.silu(self.c_fc(x))
+            gate = norm(gate)
+            up = self.c_fc2(x)
+            x = self.gate_mul(gate, up)
+            x = self.c_Mproj(x)
         elif self.activation == 'norm-swiglu':
             gate = self.silu(self.c_fc(x))
             gate = norm(gate)
