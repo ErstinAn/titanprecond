@@ -6,5 +6,6 @@ block_size: 1024
 n_embd: 1024
 normalize_layer: "pre-norm"
 QK_norm: False
+activation: 'swiglu'
 weight_tie: True
 vocab_size: ${dataset.vocab_size}

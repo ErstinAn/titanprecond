@@ -34,7 +34,6 @@ train:
   # Gradient Clipping Parameters:
   global_clip_value: 0.0  # Clip the global norm of gradients to this value
   use_bf16: true  # Enable BFloat16 mixed precision training 
-  enable_nan_detection: false  # Enable basic NaN detection
   # ------------------------------------------------------------------
   # Learning Rate Scheduler Parameters:
   warmup_steps: 360 # Warmup steps for learning rate scheduler
