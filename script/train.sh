@@ -18,7 +18,7 @@ echo "Please enter the following parameters:"
 echo ""
 
 # Set environment variables
-export cuda_devices="6,7"
+export cuda_devices="4,5,6,7"
 export optimizer="MuonH"
 export wandb_project="debug"
 export dataset_path="/mnt/disks/local/ka56_workspace/data"
@@ -76,12 +76,14 @@ train.min_lr_ratio=0.02 \
 train.gradient_accumulation_steps=4 \
 train.monitor_enabled=False \
 optimizer=${optimizer} \
-optimizer.constraint_type='spec' \
+optimizer.constraint_type='frob' \
 optimizer.radius_scale=2.0 \
 train.monitor_interval=200 \
 train.use_bf16=True \
+train.checkpoint.enabled=True \
+train.checkpoint.interval=200 \
 train.checkpoint.save_dir="/mnt/disks/local/ka56_workspace/checkpoints" \
-model.normalize_layer="no-norm" \
+model.normalize_layer="pre-norm" \
 model.QK_norm=True \
 
 echo ""

@@ -105,10 +105,16 @@ def main(cfg: DictConfig):
             resume="never",
             dir = str(wandb_dir),
         )
+        # Use custom step metric so resume_train.py can log without monotonicity warnings
+        wandb.define_metric("global_step")
+        wandb.define_metric("*", step_metric="global_step")
+
+        wandb_run_id = run.id
         config_dict = OmegaConf.to_container(cfg, resolve=True)
         wandb.config.update(config_dict, allow_val_change=True)
     else:
         run = None
+        wandb_run_id = None
 
     if cfg.train.fixed_seed == True:
         # Set different seeds for different processes to ensure diversity
@@ -170,40 +176,26 @@ def main(cfg: DictConfig):
     # Initialize checkpoint saving
     checkpoint_enabled = cfg.train.get('checkpoint', {}).get('enabled', False)
     checkpoint_dir = None
-    checkpoint_steps = set()
+    checkpoint_interval = cfg.train.checkpoint.get('interval', 500)
     if checkpoint_enabled and rank == 0:
-        # Create checkpoint directory with timestamp: {HH}_{DD}_{MM}
-        timestamp = datetime.datetime.now().strftime("%H_%d_%m")
         checkpoint_base = cfg.train.checkpoint.get('save_dir', './checkpoints')
-        checkpoint_dir = Path(checkpoint_base) / timestamp
+        date_str = datetime.datetime.now().strftime("%m-%d")
+        checkpoint_dir = Path(checkpoint_base) / date_str / f"{cfg.model.model_name}_{cfg.optimizer.optimizer_name}"
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
-        print(f"Checkpoint saving enabled. Directory: {checkpoint_dir}")
+        print(f"Checkpoint saving enabled. Directory: {checkpoint_dir}, interval: {checkpoint_interval} steps")
 
-        # Calculate milestone steps (0%, 25%, 50%, 75%, 100%)
-        train_steps = cfg.train.train_steps
-        checkpoint_steps = {
-            0,                           # Initial (before training)
-            train_steps // 4,            # 25%
-            train_steps // 2,            # 50%
-            3 * train_steps // 4,        # 75%
-            train_steps - 1              # Final (100%)
-        }
-        print(f"Checkpoint milestones: {sorted(checkpoint_steps)}")
-
-    def save_checkpoint(step, name=None):
-        """Save checkpoint at the given step."""
+    def save_checkpoint(step):
+        """Save checkpoint at the given step, overwriting latest.pt."""
         if not checkpoint_enabled or rank != 0:
             return
 
-        if name is None:
-            name = f"step_{step}.pt"
-
-        checkpoint_path = checkpoint_dir / name
+        checkpoint_path = checkpoint_dir / "latest.pt"
         checkpoint = {
             'step': step,
             'model_state_dict': model.module.state_dict() if cfg.train.DDP else model.state_dict(),
             'optimizer_state_dict': optimizer_class.state_dict(),
             'lr_schedulers': [sched.state_dict() for sched in lr_scheduler_list],
+            'wandb_run_id': wandb_run_id,
             'config': OmegaConf.to_container(cfg),
         }
         torch.save(checkpoint, checkpoint_path)
@@ -211,10 +203,6 @@ def main(cfg: DictConfig):
 
     if rank == 0:
         print("Training process start!")
-
-    # Save initial checkpoint (step 0, before training)
-    if checkpoint_enabled and rank == 0 and 0 in checkpoint_steps:
-        save_checkpoint(0, "initial.pt")
 
     ############### Training Loop ###############
 
@@ -247,9 +235,9 @@ def main(cfg: DictConfig):
                 dist.reduce(val_loss_tensor, dst=0)
                 if rank == 0:
                     val_loss = val_loss_tensor.item() / world_size
-                    run.log({"Test Loss": val_loss}, step=step)
+                    run.log({"global_step": step, "Test Loss": val_loss})
             else:
-                run.log({"Test Loss": val_loss.item()}, step=step)
+                run.log({"global_step": step, "Test Loss": val_loss.item()})
             model.train()
 
         # Release temporary memory from validation
@@ -291,10 +279,20 @@ def main(cfg: DictConfig):
             grad_metrics = compute_global_gradient_metrics(model)
             if grad_metrics is not None:
                 run.log({
+                    "global_step": step,
                     "gradient_rms_norm": grad_metrics['gradient_rms_norm'],
                     "gradient_variance": grad_metrics['gradient_variance'],
                     "gradient_snr": grad_metrics['gradient_snr']
-                }, step=step)
+                })
+
+                # NaN/Inf check on gradient metrics
+                if (math.isnan(grad_metrics['gradient_rms_norm']) or math.isinf(grad_metrics['gradient_rms_norm'])
+                    or math.isnan(grad_metrics['gradient_variance']) or math.isinf(grad_metrics['gradient_variance'])):
+                    print(f"[FATAL] NaN/Inf detected in gradient metrics at step {step}: {grad_metrics}")
+                    print(f"[FATAL] Terminating training.")
+                    if cfg.train.DDP:
+                        dist.destroy_process_group()
+                    sys.exit(1)
 
         # Perform monitoring: separate read-only forward through raw uncompiled model
         # Training forward/backward already ran through DDP(compiled(orig)) above.
@@ -337,16 +335,13 @@ def main(cfg: DictConfig):
             lr_list = []
             for optimizer in optimizer_class.optimizers:
                 lr_list.append(optimizer.param_groups[0]['lr'])
-            run.log({"Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]}, step=step)
+            run.log({"global_step": step, "Train Step Loss": loss_item, "embedding_lr": lr_list[0], "other_lr": lr_list[1]})
         if cfg.train.DDP:
             dist.barrier()
 
-        # Save checkpoint at milestone steps
-        if checkpoint_enabled and rank == 0 and step in checkpoint_steps and step != 0:
-            if step == cfg.train.train_steps - 1:
-                save_checkpoint(step, "final.pt")
-            else:
-                save_checkpoint(step)
+        # Save checkpoint at regular intervals (overwrites latest.pt)
+        if checkpoint_enabled and rank == 0 and (step + 1) % checkpoint_interval == 0:
+            save_checkpoint(step)
 
         # Wait for the validation to finish
         if cfg.train.DDP:

@@ -48,4 +48,9 @@ train:
   checkpoint:
     enabled: false              # Toggle checkpoint saving
     save_dir: "/mnt/disks/local/ka56_workspace/checkpoints"    # Fixed directory (single file: latest.pt)
+    interval: 500               # Save checkpoint every N steps (overwrites latest.pt)
+
+  resume:
+    enabled: false
+    checkpoint_path: ""         # Absolute path to checkpoint file (e.g., /path/to/latest.pt)
 
