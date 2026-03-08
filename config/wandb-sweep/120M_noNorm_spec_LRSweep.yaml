@@ -45,7 +45,7 @@ parameters:
   optimizer.learning_rate:
     values: [3e-3, 5e-3, 7e-3, 1e-2, 3e-2]
   model.activation:
-    values: ['gatednorm-swiglu']
+    values: ['gatednorm-swiglu', 'swiglu-norm']
   optimizer.qkv_split:
     values: [True]
   optimizer.weight_decay:

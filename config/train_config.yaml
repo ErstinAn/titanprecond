@@ -52,5 +52,5 @@ train:
 
   resume:
     enabled: false
-    checkpoint_path: ""         # Absolute path to checkpoint file (e.g., /path/to/latest.pt)
+    checkpoint_path: "./checkpoints"         # Absolute path to checkpoint file (e.g., /path/to/latest.pt)
 

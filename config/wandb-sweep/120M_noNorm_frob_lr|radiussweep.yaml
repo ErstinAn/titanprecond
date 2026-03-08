@@ -43,7 +43,7 @@ parameters:
   model.QK_norm: 
     values: [True]
   optimizer.learning_rate:
-    values: [1e-3, 3e-3]
+    values: [1e-2, 3e-2]
   model.activation:
     values: ['gatednorm-swiglu']
   optimizer.qkv_split:
@@ -60,5 +60,5 @@ parameters:
     values: [2] # should be 2 for 1B sweep
   
 
-name: RSSGD:Frob_gatednorm_LR:7e-3|radius_Sweep
+name: RSSGD:Frob_gatednorm|LR_radius_Sweep
 project: 123M|QWEN|noNorm|Token3.77B|bs1024|bf16
