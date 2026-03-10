@@ -49,7 +49,7 @@ parameters:
   model.QK_norm: 
     values: [True]
   optimizer.weight_decay:
-    values: [1.0]
+    values: [0.0]
   optimizer.radius_scale:
     values: [1.0]
   train.global_clip_value:
