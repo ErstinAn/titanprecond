@@ -1,8 +1,36 @@
 import torch
 import math
 from config import *
-from optimizers.utils.matrix_decom import zeropower_via_newtonschulz5
+from optimizers.utils.matrix_decom import zeropower_via_PolarExpress
 from einops import rearrange
+from itertools import repeat
+
+@torch.compile(mode="reduce-overhead")
+def zeropower_via_PolarExpress(G: torch.Tensor , steps: int) -> torch.Tensor: 
+    assert G.ndim >= 2 
+    coeffs_list = [
+    (8.28721201814563, -23.595886519098837, 17.300387312530933), 
+    (4.107059111542203, -2.9478499167379106, 0.5448431082926601), 
+    (3.9486908534822946 , -2.908902115962949, 0.5518191394370137), 
+    (3.3184196573706015 , -2.488488024314874, 0.51004894012372), 
+    (2.300652019954817, -1.6689039845747493, 0.4188073119525673), 
+    (1.891301407787398, -1.2679958271945868, 0.37680408948524835), 
+    (1.8750014808534479 , -1.2500016453999487, 0.3750001645474248), 
+    (1.875, -1.25, 0.375), # subsequent coeffs equal this numerically 
+    ]  
+    # safety factor for numerical stability (but exclude last polynomial) 
+    coeffs_list = [(a / 1.01, b / 1.01**3, c / 1.01**5) for (a, b, c) in coeffs_list [:-1]] + [coeffs_list [-1]]
+    X = G.float() # Don't convert to bfloat16 here, as we need precision for the iterative method. We can convert to bfloat16 inside the loop if needed for speed.
+    if G.size(-2) > G.size(-1): 
+        X = X.mT # this reduces FLOPs 
+    X = X / (X.norm(dim=(-2, -1), keepdim=True) * 1.01) 
+    hs = coeffs_list[:steps] + list(repeat(coeffs_list[-1], steps - len(coeffs_list))) 
+    for a, b, c in hs: 
+        A = X @ X.mT 
+        B=b*A+c*A@A 
+        X = a * X + B @ X # X <- aX + bXˆ3 + cXˆ5 
+    if G.size(-2) > G.size(-1): X = X.mT 
+    return X  
 
 def power_iteration(W, steps=1):
     """
@@ -25,6 +53,57 @@ def power_iteration(W, steps=1):
     sigma = (u.t() @ W @ v).item()
     return sigma, u, v
 
+def h_func(M, Theta, lmbda, buffer):
+    # buffer = M + lambda * Theta
+    buffer.copy_(M).add_(Theta, alpha=lmbda)
+    # 计算 msign
+    sign_matrix = zeropower_via_PolarExpress(buffer, steps=10)
+    # 计算内积 (element-wise 乘法求和，等价于 tr(Theta^T @ sign_matrix))
+    return torch.sum(Theta * sign_matrix)
+
+
+def find_bisection_bounds(func, M, Theta, buffer, start=0.0, init_step=1e-1, max_iters=20):
+    h_start = func(M, Theta, start, buffer).item()
+    if h_start == 0.0:
+        return start, start
+    
+    direction = -1.0 if h_start > 0 else 1.0
+    step = init_step
+    lambda_prev = start
+    h_prev = h_start
+    
+    for _ in range(max_iters):
+        lambda_curr = start + direction * step
+        h_curr = func(M, Theta, lambda_curr, buffer).item()
+        
+        if h_curr == 0.0:
+            return lambda_curr, lambda_curr
+            
+        if (h_prev < 0 and h_curr > 0) or (h_prev > 0 and h_curr < 0):
+            return min(lambda_prev, lambda_curr), max(lambda_prev, lambda_curr)
+                
+        step *= 2.0
+        lambda_prev = lambda_curr
+        h_prev = h_curr
+        
+    raise RuntimeError("Failed to bracket the root.")
+
+def solve_bisection(func, M, Theta, lower, upper, buffer, tol=2e-4, max_iters=20):
+    for i in range(max_iters):
+        mid = (lower + upper) / 2.0
+        h_mid = func(M, Theta, mid, buffer).item()
+        
+        if abs(h_mid) < tol:
+            return mid, i + 1
+            
+        if h_mid > 0:
+            upper = mid
+        else:
+            lower = mid
+            
+    return (lower + upper) / 2.0, max_iters
+
+
 class SSO(torch.optim.Optimizer):
     """
     Spectral Sphere Optimizer (SSO)
@@ -36,7 +115,6 @@ class SSO(torch.optim.Optimizer):
     
     Key Hyperparameters based on paper Section 6:
         - c (radius_scale): Controls the spectral radius R = c * sqrt(dout/din). Default ~2.0.
-        - ns_steps: Newton-Schulz iterations for msign approximation. Paper uses 8.
         - solver_tol: Tolerance for the Lagrange multiplier root finder. Paper uses 2e-4.
         - solver_iter: Max iterations for root finding (Bracketing + Bisection). Paper uses 20.
     """
@@ -47,9 +125,9 @@ class SSO(torch.optim.Optimizer):
             weight_decay=cfg.optimizer.weight_decay,
             # SSO Specific Hyperparameters
             radius_scale=getattr(cfg.optimizer, 'radius_scale', 2.0), # 'c' in paper
-            ns_steps=getattr(cfg.optimizer, 'ns_steps', 8),           # 8 steps for high precision msign
             solver_tol=getattr(cfg.optimizer, 'solver_tol', 2e-4),
-            solver_max_iter=getattr(cfg.optimizer, 'solver_iter', 20)
+            solver_max_iter=getattr(cfg.optimizer, 'solver_iter', 10),
+            constraint_type=getattr(cfg.optimizer, 'constraint_type', 'spec') # For future extensibility
         )
         
         optim_groups = []
@@ -60,10 +138,10 @@ class SSO(torch.optim.Optimizer):
             }
             optim_groups.append(state)
         super().__init__(optim_groups, defaults)
-
+        assert cfg.optimizer.constraint_type in ['spec', 'frob'], "Currently only 'spec' constraint is implemented. 'fro' can be added in future."
         # QK split configuration (for GQA support)
-        self.q_names = {"c_q"} if getattr(cfg.optimizer, 'qk_split', False) else {}
-        self.kv_names = {"c_k", "c_v"} if getattr(cfg.optimizer, 'qk_split', False) else {}
+        self.q_names = {"c_q"} if getattr(cfg.optimizer, 'qkv_split', False) else {}
+        self.kv_names = {"c_k", "c_v"} if getattr(cfg.optimizer, 'qkv_split', False) else {}
         self.n_head = cfg.model.n_head
         self.n_kv_head = cfg.model.n_kv_head
 
@@ -74,9 +152,9 @@ class SSO(torch.optim.Optimizer):
             lr = group['lr']
             momentum = group['momentum']
             c = group['radius_scale']
-            ns_steps = group['ns_steps']
             tol = group['solver_tol']
             max_iter = group['solver_max_iter']
+            c_type = group['constraint_type']
             
             for p in group['params']:
                 if p.grad is None:
@@ -101,130 +179,59 @@ class SSO(torch.optim.Optimizer):
                     grad = p.grad
                     param_data = p.data
 
-                # We only apply SSO to 2D matrices (or batched 2D). 
-                # For 1D vectors (biases, norms), fallback to standard SGD/Momentum is implied 
-                # or handled by a separate optimizer. Here we skip or basic update.
-                if param_data.ndim < 2:
-                    # Fallback for 1D params (optional, simplistic momentum)
-                    if 'momentum_buffer' not in self.state[p]:
-                        self.state[p]['momentum_buffer'] = torch.zeros_like(grad)
-                    buf = self.state[p]['momentum_buffer']
-                    buf.mul_(momentum).add_(grad)
-                    p.data.add_(buf, alpha=-lr)
-                    continue
-
-                # Handle 4D (Conv) -> 2D if necessary (flatten first dim vs rest)
-                original_shape = param_data.shape
-                if param_data.ndim > 2:
-                    # For QK split (3D: h, n, d), we treat 'h' as batch dimension or flatten?
-                    # Paper Section 4.3 says atomic modules. 
-                    # If 3D (h, n, d), we treat it as h independent matrices.
-                    # Muon implementation usually loops or batched computation.
-                    # NewtonSchulz supports batched 3D tensors.
-                    pass 
+                # We only apply SSO to 2D or 3D matrices (or batched 2D):
+                assert param_data.ndim in [2, 3], f"SSO only supports 2D or 3D parameters, got shape {param_data.shape}"
                 
                 # --- 2. Momentum State ---
                 state = self.state[p]
                 if len(state) == 0:
                     state['momentum_buffer'] = torch.zeros_like(grad)
                     state['step'] = 0
+                    state['similarity'] = torch.tensor(0.0) # for monitoring cosine similarity between Theta and update
+                    state['lam'] = torch.tensor(0.0)
                 
                 buf = state['momentum_buffer']
                 buf.lerp_(grad, 1 - momentum) # M_t = beta * M_{t-1} + (1-beta) * G_t
                 
-                # Normalize Momentum (Algorithm 1, Line 5: M_tilde = M / ||M||_F)
-                # This helps numerical stability for the solver
-                m_norm = buf.norm(p=2, dim=(-2, -1), keepdim=True)
-                m_tilde = buf / (m_norm + 1e-8)
 
                 # --- 3. Spectral Geometry & Retraction ---
-                # Calculate Radius R = c * sqrt(dout / din) [Slide 22]
-                # Shape is (..., d_out, d_in)
+                # Calculate Radius R = c * sqrt(dout / din) based on constraint type
                 d_out, d_in = param_data.shape[-2], param_data.shape[-1]
-                R = c * math.sqrt(d_out / d_in)
+                R = c * math.sqrt(d_out / d_in) if c_type == 'spec' else c * math.sqrt(d_out)
 
-                # Power Iteration to get top singular components (sigma, u, v) [Slide 20, Line 6]
-                # We use the current weight W_t for geometry
-                sigma, u, v = power_iteration(param_data, steps=1) # 1 step is usually enough if warm-started or for approx
+                # Define Tangent Projector components based on constraint type
+                if c_type == 'spec':
+                    sigma, u, v = power_iteration(param_data, steps=5)
+                    Theta = u @ v.transpose(-2, -1)
+                else:
+                    Theta = param_data
                 
-                # Retraction (Algorithm 1, Line 8)
-                # Project weights back to the spectral sphere of radius R
-                # W_t <- W_t * (R / sigma)
-                # Note: We apply this directly to the parameter data
-                scale_factor = R / (sigma + 1e-8)
-                param_data.mul_(scale_factor)
-
-                # Define Tangent Projector components: Theta = u @ v.T
-                # We don't construct Theta explicitly (O(N^2)), we keep u and v (O(N))
+                # --- 4. Subproblem Solver (Root Finding) ---
+                buffer = torch.empty_like(buf)
+                lower, high = find_bisection_bounds(h_func, buf, Theta, buffer, start=0.0, init_step=1e-1, max_iters=5)
+                lamda_star, _ = solve_bisection(h_func, buf, Theta, lower, high, buffer, tol=tol, max_iters=max_iter)
+                state['lam'] = lamda_star # for monitoring
                 
-                # --- 4. Steepest Descent Lagrange Solver (Root Finding) ---
-                # We need to find lambda* such that h(lambda) = <Theta, msign(M_tilde + lambda * Theta)> = 0
-                # h(lambda) = u.T @ msign(M_tilde + lambda * u @ v.T) @ v  (Scalar per matrix)
-                
-                # Helper to compute msign using Newton-Schulz
-                def get_phi(lam_val):
-                    # X = M_tilde + lam * Theta
-                    # Theta is rank-1: u @ v.T. 
-                    # Broadcasting lambda across batch dimension if h > 1
-                    term = (u @ v.transpose(-2, -1)) * lam_val
-                    X = m_tilde + term
-                    return zeropower_via_newtonschulz5(X, steps=ns_steps) # Use 8 steps as per paper
-
-                # Helper to compute h(lambda)
-                def h_func(lam_val):
-                    Phi = get_phi(lam_val)
-                    # Trace(Theta.T @ Phi) = Trace(v @ u.T @ Phi) = u.T @ Phi @ v
-                    # Efficient computation:
-                    # Phi @ v: (..., m, n) @ (..., n, 1) -> (..., m, 1)
-                    # u.T @ result: (..., 1, m) @ (..., m, 1) -> (..., 1, 1)
-                    val = (u.transpose(-2, -1) @ Phi @ v).squeeze(-1).squeeze(-1)
-                    return val # Returns tensor of shape (batch/heads,)
-
-                # --- Bracketing & Bisection ---
-                # Initial Bracket [a, b]. Root is usually close to 0.
-                # Paper Appendix A.2: lambda is bounded by [-2||G||_*, 2||G||_*]. 
-                # Since M_tilde is normalized, bound is approx [-2, 2] or smaller.
-                
-                # Note: This implementation assumes batch processing for heads. 
-                # We perform bisection element-wise for the batch/heads.
-                
-                # Initialization
-                lambdas = torch.zeros(d_out if d_out == 1 else param_data.shape[:-2], device=p.device) # Placeholder shape logic
-                # For simplicity in this template, let's assume standard bisection loop 
-                # processing all heads in parallel using tensor operations.
-                
-                low = torch.tensor(-1.0, device=p.device).broadcast_to(h_func(0).shape)
-                high = torch.tensor(1.0, device=p.device).broadcast_to(low.shape)
-                
-                # Exponential Bracketing (Simplified for code brevity, assuming root in [-1, 1] usually works 
-                # due to normalization, but rigorous impl would expand if signs don't match)
-                # In paper: "start from 0 and exponentially expand"
-                
-                # Bisection Search
-                for _ in range(max_iter):
-                    mid = (low + high) / 2
-                    h_val = h_func(mid.view([-1, 1, 1] if mid.ndim>0 else [])) # reshaping for broadcast
-                    
-                    # If h(mid) > 0, root is to the left (assuming monotonicity), so high = mid
-                    # Note: h(lambda) is monotonically non-decreasing.
-                    # if h > 0: high = mid; else: low = mid
-                    mask = (h_val > 0)
-                    high = torch.where(mask, mid, high)
-                    low = torch.where(~mask, mid, low)
-                    
-                    if (high - low).abs().max() < tol:
-                        break
-                
-                lambda_star = (low + high) / 2
-                
-                # --- 5. Final Update Calculation ---
+                # --- 5. Final Update ---
                 # Phi = msign(M_tilde + lambda* Theta)
-                Phi = get_phi(lambda_star.view([-1, 1, 1] if lambda_star.ndim>0 else []))
-                
+                update = zeropower_via_PolarExpress(buf + lamda_star * Theta, steps=10)
+                state['similarity'] = torch.sum(buf * update) / (buf.norm() * update.norm() + 1e-8) # cosine similarity for monitoring
+                if c_type == 'frob':
+                    frob_norm = update.norm(p='fro', dim=None, keepdim=True)
+                    update.div_(frob_norm + 1e-8)
                 # Update Rule: W_{t+1} = W_t - eta * R * Phi
-                # param_data is already W_t (retracted)
-                update_step = Phi.mul(R * lr)
-                param_data.sub_(update_step)
+                if group['weight_decay'] > 0:
+                    param_data.mul_(1 - lr * group['weight_decay'])
+                param_data.add_(update, alpha=-lr * R)
+
+                # retraction to the constraint 
+                if 'spec' in c_type:
+                    current_val, _, _ = power_iteration(param_data, state['u'], steps=5)
+                else:
+                    current_val = param_data.norm(p='fro', dim=None, keepdim=True)
+                
+                scale_factor = R / (current_val + 1e-8)
+                param_data.mul_(scale_factor)
 
                 # --- 6. Post-processing (Reshape back) ---
                 if is_reshaped:

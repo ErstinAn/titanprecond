@@ -18,8 +18,8 @@ echo "Please enter the following parameters:"
 echo ""
 
 # Set environment variables
-export cuda_devices="4,5,6,7"
-export optimizer="MuonH"
+export cuda_devices="0,1,2,3"
+export optimizer="SSO"
 export wandb_project="debug"
 export dataset_path="/mnt/disks/local/ka56_workspace/data"
 export dataset="openwebtext"
@@ -74,11 +74,12 @@ train.warmup_steps=360 \
 train.warmup_factor=1e-3 \
 train.min_lr_ratio=0.02 \
 train.gradient_accumulation_steps=4 \
-train.monitor_enabled=False \
+train.monitor_enabled=True \
 optimizer=${optimizer} \
 optimizer.constraint_type='frob' \
-optimizer.radius_scale=2.0 \
-train.monitor_interval=200 \
+optimizer.qkv_split=False \
+optimizer.radius_scale=1.0 \
+train.monitor_interval=2 \
 train.use_bf16=True \
 train.checkpoint.enabled=True \
 train.checkpoint.interval=200 \

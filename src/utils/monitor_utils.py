@@ -164,12 +164,13 @@ class TrainingMonitor:
 
     def monitor_optimizer_state(self, optimizer) -> Dict[str, float]:
         """
-        Monitor optimizer state matrices (e.g., preconditioners, updates).
+        Monitor optimizer state (e.g., cosine similarity between momentum and update).
 
         Returns:
             Dictionary with optimizer state metrics
         """
-        update_metrics = {}
+        sim_metrics = {}
+        lam_metrics = {}
 
         if hasattr(optimizer, 'optimizers'):
             # MultiOptimizer case
@@ -181,13 +182,12 @@ class TrainingMonitor:
                         for param in group['params']:
                             if param in opt.state:
                                 state = opt.state[param]
-                                if 'update' in state:
-                                    update_tensor = state['update']
-                                    if update_tensor is not None and update_tensor.ndim == 2 and update_tensor.numel() > 0:
-                                        update_svd = self.compute_svd_metrics(update_tensor, f"update_{clean_name}")
-                                        update_metrics.update(update_svd)
+                                if 'similarity' in state:
+                                    sim_metrics[f"similarity_{clean_name}"] = state['similarity'].item()
+                                if 'lam' in state:
+                                    lam_metrics[f"lambda_{clean_name}"] = state['lam'] if isinstance(state['lam'], float) else state['lam'].item()
 
-        return {"updates": update_metrics}
+        return {"similarity": sim_metrics, "lambda": lam_metrics}
 
     def register_monitoring_hooks(self, model: nn.Module):
         """Register forward hooks for monitoring SwiGLU internals and QK logits.
@@ -396,7 +396,8 @@ class TrainingMonitor:
 
         # Log all metrics together in a single call for proper time series
         if combined_wandb_dict:
-            wandb.log(combined_wandb_dict, step=step)
+            combined_wandb_dict["global_step"] = step
+            wandb.log(combined_wandb_dict)
 
     def full_monitoring_step(self, model: nn.Module, optimizer, step: int):
         """
@@ -424,16 +425,20 @@ class TrainingMonitor:
                 if self.rank == 0:
                     print(f"[Monitor] Step {step}: Parameter monitoring failed: {e}")
 
-            # Monitor preconditioners
+            # Monitor optimizer state (e.g., cosine similarity)
             try:
-                precond_metrics = self.monitor_optimizer_state(optimizer)
-                if precond_metrics.get("updates"):
-                    all_metrics["updates"] = precond_metrics["updates"]
+                opt_state_metrics = self.monitor_optimizer_state(optimizer)
+                if opt_state_metrics.get("similarity"):
+                    all_metrics["similarity"] = opt_state_metrics["similarity"]
                     if self.rank == 0:
-                        print(f"[Monitor] Step {step}: Updates OK")
+                        print(f"[Monitor] Step {step}: Similarity OK")
+                if opt_state_metrics.get("lambda"):
+                    all_metrics["lambda"] = opt_state_metrics["lambda"]
+                    if self.rank == 0:
+                        print(f"[Monitor] Step {step}: Lambda OK")
             except Exception as e:
                 if self.rank == 0:
-                    print(f"[Monitor] Step {step}: Preconditioner monitoring failed: {e}")
+                    print(f"[Monitor] Step {step}: Optimizer state monitoring failed: {e}")
 
             # Monitor SwiGLU inputs (c_Mproj input captured by hooks)
             try:

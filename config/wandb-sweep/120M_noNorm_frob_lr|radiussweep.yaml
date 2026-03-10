@@ -43,15 +43,15 @@ parameters:
   model.QK_norm: 
     values: [True]
   optimizer.learning_rate:
-    values: [1e-2, 3e-2]
+    values: [3e-3, 5e-3, 7e-3, 1e-2, 3e-2, 5e-2]
   model.activation:
-    values: ['gatednorm-swiglu']
+    values: ['gatednorm-swiglu', 'swiglu-norm']
   optimizer.qkv_split:
-    values: [True]
+    values: [False]
   optimizer.weight_decay:
     values: [0.0]
   optimizer.radius_scale:
-    values: [1.0, 0.5, 1.5]
+    values: [1.0]
   train.global_clip_value:
     values: [1.0]
   train.min_lr_ratio:
@@ -60,5 +60,5 @@ parameters:
     values: [2] # should be 2 for 1B sweep
   
 
-name: RSSGD:Frob_gatednorm|LR_radius_Sweep
+name: RSSGD:Frob_gatednorm_radius=1.0|LR_Sweep
 project: 123M|QWEN|noNorm|Token3.77B|bs1024|bf16

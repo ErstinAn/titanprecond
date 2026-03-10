@@ -11,12 +11,12 @@
 # - Number of sweep runs (default: 3)
 
 # Set environment variables
-export cuda_devices="4,5,6,7"
+export cuda_devices="0,1,2,3"
 export wandb_project="123M|QWEN|noNorm|Token3.77B|bs1024|bf16"
 export dataset_path="/mnt/disks/local/ka56_workspace/data" # should be "/home/jasonjx/data" for 1B sweep
 export dataset="openwebtext"
 export model="gpt2_small"
-export sweep_config="/home/ka56/Manifold_Muon/config/wandb-sweep/120M_noNorm_muon|lrsweep.yaml"
+export sweep_config="/home/ka56/Manifold_Muon/config/wandb-sweep/120M_noNorm_spec_LRSweep.yaml"
 export sweep_count=5
 
 # Count number of GPUs

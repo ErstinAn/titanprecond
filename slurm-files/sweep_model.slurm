@@ -19,8 +19,8 @@
 # Note: Dataset path should be manually set in the sweep config YAML file
 
 # Parse environment variables with defaults
-SWEEP_CONFIG=${SWEEP_CONFIG:-/u/kan1/Manifold_Muon/config/wandb-sweep/sweep-RetractionMuon.yaml}
-SWEEP_TIMES=${SWEEP_TIMES:-3}
+SWEEP_CONFIG=${SWEEP_CONFIG:-/home/ka56/Manifold_Muon/config/wandb-sweep/120M_noNorm_frob_lr|radiussweep.yaml}
+SWEEP_TIMES=${SWEEP_TIMES:-12}
 
 # Load system modules
 # Note: python/miniforge3_pytorch/2.7.0 is compiled for CUDA 12.6, so we use that version
