@@ -170,7 +170,7 @@ class TrainingMonitor:
             Dictionary with optimizer state metrics
         """
         sim_metrics = {}
-        lam_metrics = {}
+        FuncValue_metrics = {}
 
         if hasattr(optimizer, 'optimizers'):
             # MultiOptimizer case
@@ -184,10 +184,10 @@ class TrainingMonitor:
                                 state = opt.state[param]
                                 if 'similarity' in state:
                                     sim_metrics[f"similarity_{clean_name}"] = state['similarity'].item()
-                                if 'lam' in state:
-                                    lam_metrics[f"lambda_{clean_name}"] = state['lam'] if isinstance(state['lam'], float) else state['lam'].item()
+                                if 'h_func' in state:
+                                    FuncValue_metrics[f"func_value_{clean_name}"] = state['h_func'] if isinstance(state['h_func'], float) else state['h_func'].item()
 
-        return {"similarity": sim_metrics, "lambda": lam_metrics}
+        return {"similarity": sim_metrics, "h_func": FuncValue_metrics}
 
     def register_monitoring_hooks(self, model: nn.Module):
         """Register forward hooks for monitoring SwiGLU internals and QK logits.
@@ -432,10 +432,10 @@ class TrainingMonitor:
                     all_metrics["similarity"] = opt_state_metrics["similarity"]
                     if self.rank == 0:
                         print(f"[Monitor] Step {step}: Similarity OK")
-                if opt_state_metrics.get("lambda"):
-                    all_metrics["lambda"] = opt_state_metrics["lambda"]
+                if opt_state_metrics.get("h_func"):
+                    all_metrics["h_func"] = opt_state_metrics["h_func"]
                     if self.rank == 0:
-                        print(f"[Monitor] Step {step}: Lambda OK")
+                        print(f"[Monitor] Step {step}: Lagrange Func Value OK")
             except Exception as e:
                 if self.rank == 0:
                     print(f"[Monitor] Step {step}: Optimizer state monitoring failed: {e}")

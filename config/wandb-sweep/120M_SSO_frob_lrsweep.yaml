@@ -16,11 +16,11 @@ command:
   - 'dataset=openwebtext'
   - 'model=gpt2_small'
   - 'train.train_steps=3600' # should be 3600
-  - 'train.batch_size=256' # should be 256
-  - 'train.test_batch_size=256' # should be 128
-  - 'train.gradient_accumulation_steps=1'
-  - 'train.wandb_project="123M|QWEN|Token3.77B|bs1024|blocksize1024|bf16"' 
-  - 'dataset.dataset_path="/storage/home/jasonjx/data"' 
+  - 'train.batch_size=128' # should be 256
+  - 'train.test_batch_size=128' # should be 128
+  - 'train.gradient_accumulation_steps=2'
+  - 'train.wandb_project="123M|QWEN|Token3.77B|bs1024|blocksize1024|bf16"'  
+  - 'dataset.dataset_path="/mnt/disks/local/ka56_workspace/data"'  # /mnt/disks/local/ka56_workspace/data /storage/home/jasonjx/data
   - 'train.verbose=False'
   - 'train.monitor_enabled=True' #should be true
   - 'train.DDP=True'
@@ -43,7 +43,7 @@ parameters:
   optimizer.qkv_split:
     values: [False]
   optimizer.learning_rate:
-    values: [5e-3, 7e-3, 1e-2, 3e-2]
+    values: [1e-2, 3e-2, 5e-2]
   optimizer.constraint_type:
     values: ['frob']
   model.QK_norm: 

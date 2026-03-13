@@ -94,14 +94,15 @@ def solve_bisection(func, M, Theta, lower, upper, buffer, tol=2e-4, max_iters=20
         h_mid = func(M, Theta, mid, buffer).item()
         
         if abs(h_mid) < tol:
-            return mid, i + 1
+            return mid, h_mid
             
         if h_mid > 0:
             upper = mid
         else:
             lower = mid
+    # print(f"Warning: Bisection method did not converge within {max_iters} iterations. Final h_mid={h_mid:.6f}")
             
-    return (lower + upper) / 2.0, max_iters
+    return (lower + upper) / 2.0, h_mid
 
 
 class SSO(torch.optim.Optimizer):
@@ -188,7 +189,7 @@ class SSO(torch.optim.Optimizer):
                     state['momentum_buffer'] = torch.zeros_like(grad)
                     state['step'] = 0
                     state['similarity'] = torch.tensor(0.0) # for monitoring cosine similarity between Theta and update
-                    state['lam'] = torch.tensor(0.0)
+                    state['h_func'] = torch.tensor(0.0)
                 
                 buf = state['momentum_buffer']
                 buf.lerp_(grad, 1 - momentum) # M_t = beta * M_{t-1} + (1-beta) * G_t
@@ -209,13 +210,14 @@ class SSO(torch.optim.Optimizer):
                 # --- 4. Subproblem Solver (Root Finding) ---
                 buffer = torch.empty_like(buf)
                 lower, high = find_bisection_bounds(h_func, buf, Theta, buffer, start=0.0, init_step=1e-1, max_iters=5)
-                lamda_star, _ = solve_bisection(h_func, buf, Theta, lower, high, buffer, tol=tol, max_iters=max_iter)
-                state['lam'] = lamda_star # for monitoring
+                lamda_star, value = solve_bisection(h_func, buf, Theta, lower, high, buffer, tol=tol, max_iters=max_iter)
+                state['h_func'] = value # for monitoring
                 
                 # --- 5. Final Update ---
                 # Phi = msign(M_tilde + lambda* Theta)
                 update = zeropower_via_PolarExpress(buf + lamda_star * Theta, steps=10)
-                state['similarity'] = torch.sum(buf * update) / (buf.norm() * update.norm() + 1e-8) # cosine similarity for monitoring
+                state['similarity'] = torch.sum(Theta * update) / (Theta.norm() * update.norm() + 1e-8) # cosine similarity for monitoring
+                del Theta, buffer # free memory
                 if c_type == 'frob':
                     frob_norm = update.norm(p='fro', dim=None, keepdim=True)
                     update.div_(frob_norm + 1e-8)

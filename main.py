@@ -213,7 +213,7 @@ def main(cfg: DictConfig):
         loss_acc = 0
 
         # Do the validation on multiple GPUs
-        if (step % cfg.train.val_iters == 0) and step > 0:
+        if (step % cfg.train.val_iters == 0) or last_step:
             val_loss = 0.0
             model.eval()
             val_iter = iter(val_loader)

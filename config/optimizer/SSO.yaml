@@ -5,5 +5,5 @@ weight_decay: 0.0
 beta1: 0.9
 radius_scale: 1.0
 qkv_split: false
-solver_tol: 2e-4
-solver_iter: 10
+solver_tol: 1e-2
+solver_iter: 25
