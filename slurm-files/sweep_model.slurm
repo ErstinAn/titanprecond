@@ -1,15 +1,15 @@
 #!/bin/bash
 #SBATCH --job-name=muon_nogradclip_sweep
-#SBATCH --time=1:00:00
+#SBATCH --time=72:00:00
 #SBATCH --nodes=1
-#SBATCH --ntasks-per-node=4
+#SBATCH --ntasks-per-node=8
 #SBATCH --cpus-per-task=6
 #SBATCH --exclusive
 #SBATCH --mem=200G
 #SBATCH --output='/u/kan1/Manifold_Muon/logs/slurm_outputs/%x_%j.out'
 #SBATCH --partition=ghx4-interactive
 #SBATCH --account=bfgo-dtai-gh
-#SBATCH --gpus-per-node=4
+#SBATCH --gpus-per-node=8
 #SBATCH --gpu-bind=verbose,closest
 #SBATCH --mail-type=all
 #SBATCH --mail-user=ka56@rice.edu
@@ -19,8 +19,8 @@
 # Note: Dataset path should be manually set in the sweep config YAML file
 
 # Parse environment variables with defaults
-SWEEP_CONFIG=${SWEEP_CONFIG:-/home/ka56/Manifold_Muon/config/wandb-sweep/120M_noNorm_frob_lr|radiussweep.yaml}
-SWEEP_TIMES=${SWEEP_TIMES:-12}
+SWEEP_CONFIG=${SWEEP_CONFIG:-/home/ka56/Manifold_Muon/config/wandb-sweep/1B-SSO_frob_lrsweep.yaml}
+SWEEP_TIMES=${SWEEP_TIMES:-3}
 
 # Load system modules
 # Note: python/miniforge3_pytorch/2.7.0 is compiled for CUDA 12.6, so we use that version
@@ -41,7 +41,7 @@ echo "SLURM_JOB_ID: $SLURM_JOB_ID"
 echo "CUDA_VISIBLE_DEVICES: $CUDA_VISIBLE_DEVICES"
 echo "MASTER_ADDR: $MASTER_ADDR"
 echo "MASTER_PORT: $MASTER_PORT"
-echo "Total GPUs: 4 (1 node × 4 GPUs)"
+echo "Total GPUs: 8 (1 node × 8 GPUs)"
 echo ""
 echo "Sweep Configuration:"
 echo "  Sweep Config: $SWEEP_CONFIG"
@@ -76,15 +76,12 @@ print(f'Loading sweep configuration from: {sweep_config_path}')
 with open(sweep_config_path, 'r') as f:
     sweep_cfg = yaml.safe_load(f)
 
-# Extract project name from sweep config
-project_name = sweep_cfg.get('project', 'NanoChat|Token2.5B|Tuned|bf16')
 entity_name = 'ParameterEfficient_Landing'
 
 print(f'Creating WandB sweep...')
-print(f'  Project: {project_name}')
 print(f'  Entity: {entity_name}')
 
-sweep_id = wandb.sweep(sweep=sweep_cfg, project=project_name, entity=entity_name)
+sweep_id = wandb.sweep(sweep=sweep_cfg, entity=entity_name)
 print(f'Sweep ID: {sweep_id}')
 
 print(f'Starting sweep agent ({sweep_times} runs)...')
