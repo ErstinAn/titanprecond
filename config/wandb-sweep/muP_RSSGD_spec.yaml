@@ -55,7 +55,7 @@ parameters:
   train.global_clip_value:
     values: [0.0]
   model.n_embd:
-    values: [64, 256, 512, 1024, 2048]
+    values: [128, 256, 512, 1024, 2048]
   optimizer.learning_rate:
     values: [0.005, 0.007, 0.009, 0.01, 0.02, 0.03]
   
