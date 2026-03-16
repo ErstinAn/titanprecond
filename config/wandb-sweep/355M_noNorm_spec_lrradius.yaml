@@ -1,0 +1,67 @@
+# This is the wandb sweep config file for RSSGD optimizer
+# Learning rate sweep with 5 values centered around 1e-3
+# batch size 128 * 8 * 1 = 1024 effective batch size
+# sequence length 1024
+# ---------------------------------------------------------------------------------
+program: ./main.py  # relative path from /u/kan1/Manifold_Muon
+method: grid
+command:
+# —————————————————— This is the compulsory params for training ——————————————————
+  - 'env'
+  - 'OMP_NUM_THREADS=6'
+  - python
+  - -m
+  - torch.distributed.run
+  - --standalone
+  - --nproc_per_node=8 # 
+  - ${program}
+  - 'dataset=openwebtext'
+  - 'model=gpt2_medium'
+  - 'train.train_steps=8500' 
+  - 'train.batch_size=32' 
+  - 'train.gradient_accumulation_steps=4' 
+  - 'train.val_iters=850'      # Validate every 2400 steps (10 validations over 24000 steps)
+  - 'train.test_batch_size=128'  # Match training batch_size for memory consistency
+  - 'dataset.dataset_path="/datasets/jasonjx/data"'  # should be "/home/jasonjx/data" "/datasets/jasonjx/data"
+  - 'train.verbose=False'
+  - 'train.monitor_enabled=False' #should be true
+  - 'train.DDP=True'
+  - 'train.use_bf16=True'
+  - 'train.monitor_interval=850' # Monitor every 2400 steps (aligned with validation)
+  - 'model.normalize_layer="no-norm"' 
+  - 'train.warmup_steps=850' 
+  - 'train.warmup_factor=1e-3'
+  - 'train.min_lr_ratio=0.02'
+  - 'train.checkpoint.enabled=False'
+  - ${args_no_hyphens}
+# —————————————————— This is the hyperparams for tuning ——————————————————
+
+
+
+metric:
+  name: Test Loss
+  goal: minimize
+
+parameters:
+  optimizer:
+    values: ['RSSGD']
+  optimizer.constraint_type:
+    values: ['spec']
+  model.QK_norm: 
+    values: [True]
+  optimizer.learning_rate:
+    values: [1e-2]
+  model.activation:
+    values: ['gatednorm-swiglu']
+  optimizer.qkv_split:
+    values: [True, False]
+  optimizer.weight_decay:
+    values: [0.0]
+  optimizer.radius_scale:
+    values: [1.0, 1.2, 1.4, 1.5, 1.6, 1.8, 2.0]
+  train.global_clip_value:
+    values: [1.0]
+  train.min_lr_ratio:
+    values: [0.02]
+name: RSSGD:Spec_gatednorm_LR:0.01|radius_qkvsplit_Sweep
+project: 355M|QWEN|noNorm|Token8.9B|bs1024|bf16
