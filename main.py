@@ -28,30 +28,33 @@ from torch.profiler import profile, record_function, ProfilerActivity
 def compute_global_gradient_metrics(model):
     """Compute global gradient statistics for monitoring.
 
+    Uses streaming sums to avoid allocating a large flat tensor of all gradients.
+
     Returns:
         dict with keys:
         - gradient_rms_norm: RMS of all gradient elements
         - gradient_variance: Variance of all gradient elements
         - gradient_snr: Signal-to-Noise Ratio (RMS norm / sqrt(variance))
     """
-    all_grads = []
+    sum_sq = 0.0
+    sum_val = 0.0
+    count = 0
     for param in model.parameters():
         if param.grad is not None:
-            all_grads.append(param.grad.data.view(-1))
+            g = param.grad.data
+            sum_sq += (g ** 2).sum().item()
+            sum_val += g.sum().item()
+            count += g.numel()
 
-    if not all_grads:
+    if count == 0:
         return None
 
-    # Concatenate all gradients into a single flat tensor
-    flat_grads = torch.cat(all_grads)
+    mean_sq = sum_sq / count
+    mean = sum_val / count
+    rms_norm = math.sqrt(mean_sq)
+    variance = mean_sq - mean ** 2
 
-    # Compute metrics
-    rms_norm = torch.sqrt(torch.mean(flat_grads ** 2)).item()
-    variance = torch.var(flat_grads).item()
-    snr = rms_norm / (math.sqrt(variance) + 1e-8)
-
-    # Explicit cleanup to reduce memory fragmentation
-    del flat_grads, all_grads
+    snr = rms_norm / (math.sqrt(max(variance, 0)) + 1e-8)
 
     return {
         'gradient_rms_norm': rms_norm,
@@ -261,9 +264,8 @@ def main(cfg: DictConfig):
             else:
                 run.log({"Test Loss": val_loss.item()}, step=step)
             model.train()
-
-        # Release temporary memory from validation
-        torch.cuda.empty_cache()
+            # Release temporary memory from validation
+            torch.cuda.empty_cache()
 
         # Determine if this is a monitoring step
         should_monitor_step = (monitor is not None and monitor.should_monitor(step))
