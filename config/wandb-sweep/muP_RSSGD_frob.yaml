@@ -1,7 +1,7 @@
-# This is the wandb sweep config file for RSSGD optimizer
-# Learning rate sweep with 5 values centered around 1e-3
-# batch size 128 * 8 * 1 = 1024 effective batch size
-# sequence length 1024
+# muP LR transfer sweep for RSSGD optimizer (frob constraint)
+# Vary n_embd [256,512,1024,2048] x LR to verify optimal LR transfers across widths
+# Fixed: n_layers=12, n_head=16, n_kv_head=8; head_dim scales with n_embd
+# batch size 16 * 16 * 4 = 1024 effective batch size, sequence length 1024
 # ---------------------------------------------------------------------------------
 program: ./main.py  # relative path from /u/kan1/Manifold_Muon
 method: grid
@@ -17,7 +17,8 @@ command:
   - ${program}
   - 'dataset=openwebtext'
   - 'model=gpt2_medium'
-  - 'train.train_steps=8500' 
+  - 'model.n_layers=12'
+  - 'train.train_steps=8500'
   - 'train.batch_size=32' 
   - 'train.gradient_accumulation_steps=4' 
   - 'train.val_iters=850'      # Validate every 2400 steps (10 validations over 24000 steps)
@@ -31,7 +32,6 @@ command:
   - 'train.warmup_steps=850' 
   - 'train.warmup_factor=1e-3'
   - 'train.min_lr_ratio=0.02'
-  - 'train.checkpoint.enabled=False'
   - ${args_no_hyphens}
 # —————————————————— This is the hyperparams for tuning ——————————————————
 
@@ -54,10 +54,12 @@ parameters:
     values: [8]
   train.global_clip_value:
     values: [0.0]
+  optimizer.qkv_split:
+    values: [False]
   model.n_embd:
-    values: [128, 256, 512, 1024, 2048]
+    values: [256, 512, 1024, 2048]
   optimizer.learning_rate:
     values: [0.005, 0.007, 0.009, 0.01, 0.02, 0.03]
   
-name: RSSGD:frob_muPsweep
+name: RSSGD:frob_muP_width_transfer
 project: QWEN|Token8.9B|bs1024|muP

@@ -190,7 +190,7 @@ class RSSGD(torch.optim.Optimizer):
                         alpha = (buf * W_dir).sum(dim=(-2, -1), keepdim=True)
                     else:
                         alpha = (buf * W_dir).sum()
-                    projection_term = alpha * W_dir
+                    projection_term = alpha * weight_view
 
                 elif ctype == 'oobl':
                     row_norms = weight_view.norm(p=2, dim=-1, keepdim=True)

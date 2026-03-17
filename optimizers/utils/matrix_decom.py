@@ -140,7 +140,6 @@ def zeropower_via_PolarExpress(G: torch.Tensor , steps: int) -> torch.Tensor:
     ]  
     # safety factor for numerical stability (but exclude last polynomial) 
     coeffs_list = [(a / 1.01, b / 1.01**3, c / 1.01**5) for (a, b, c) in coeffs_list [:-1]] + [coeffs_list [-1]]
-    X = G.float()
     X = G.bfloat16() # for speed 
     if G.size(-2) > G.size(-1): 
         X = X.mT # this reduces FLOPs 
