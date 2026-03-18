@@ -9,3 +9,5 @@ activation: 'swiglu'
 QK_norm: False
 weight_tie: True
 vocab_size: ${dataset.vocab_size}
+embed_norm: True
+AttentionNorm: False

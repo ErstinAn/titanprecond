@@ -172,6 +172,7 @@ class Block(nn.Module):
         self.attn = CausalSelfAttention(config, layer_idx)
         self.mlp = MLP(config)
         self.normalize_layer = config.normalize_layer
+        self.AttentionNorm = config.AttentionNorm
         if self.normalize_layer in ("pre-norm", "post-norm"):
             self.attn_norm = nn.RMSNorm(config.n_embd, eps=1e-6)
             self.mlp_norm = nn.RMSNorm(config.n_embd, eps=1e-6)
@@ -185,7 +186,10 @@ class Block(nn.Module):
             x = self.mlp_norm(x + self.mlp(x))
         else:  # "no-norm"
             x = x + self.attn(x, cos_sin, kv_cache)
-            x = x + self.mlp(x)
+            if self.AttentionNorm:
+                x = x + self.mlp(norm(x))
+            else:
+                x = x + self.mlp(x)
         return x
 
 
@@ -249,7 +253,7 @@ class GPT(nn.Module):
                 torch.nn.init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding) or 'lm_head' in module._get_name().lower():
         # elif isinstance(module, nn.Embedding):
-            torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
+            torch.nn.init.normal_(module.weight, mean=0.0, std=1.0)
 
     def _power_iteration_batched(self, W, steps=20):
         """Compute largest singular value using power iteration. Supports 2D and 3D tensors."""
@@ -445,6 +449,8 @@ class GPT(nn.Module):
         x = self.transformer.wte(idx)
         if self.embed_norm is not None:
             x = self.embed_norm(x)
+        if self.config.embed_norm and self.config.normalize_layer == "no-norm":
+            x = norm(x)
         for block in self.transformer.h:
             x = block(x, cos_sin, kv_cache)
         x = self.final_norm(x)

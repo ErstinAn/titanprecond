@@ -19,10 +19,10 @@ command:
   - 'model=gpt2_medium'
   - 'train.train_steps=8500' 
   - 'train.batch_size=32' 
-  - 'train.gradient_accumulation_steps=4' 
+  - 'train.gradient_accumulation_steps=4' # Effective batch size = 16 * 16 * 4 = 1024
   - 'train.val_iters=850'      # Validate every 2400 steps (10 validations over 24000 steps)
   - 'train.test_batch_size=128'  # Match training batch_size for memory consistency
-  - 'dataset.dataset_path="/datasets/jasonjx/data"'  # should be "/home/jasonjx/data" "/datasets/jasonjx/data"
+  - 'dataset.dataset_path="/datasets/jasonjx/data"'  # should be "/datasets/jasonjx/data" "/mnt/disks/local/ka56_workspace/data"
   - 'train.verbose=False'
   - 'train.monitor_enabled=False' #should be true
   - 'train.DDP=True'
@@ -47,21 +47,25 @@ parameters:
     values: ['RSSGD']
   optimizer.constraint_type:
     values: ['spec']
-  model.QK_norm: 
-    values: [True]
   optimizer.learning_rate:
     values: [1e-2]
   model.activation:
     values: ['gatednorm-swiglu']
   optimizer.qkv_split:
-    values: [True, False]
+    values: [False]
   optimizer.weight_decay:
     values: [0.0]
-  optimizer.radius_scale:
-    values: [1.0, 1.2, 1.4, 1.5, 1.6, 1.8, 2.0]
   train.global_clip_value:
     values: [1.0]
   train.min_lr_ratio:
     values: [0.02]
-name: RSSGD:Spec_gatednorm_LR:0.01|radius_qkvsplit_Sweep
+  model.QK_norm: 
+    values: [True]
+  model.embed_norm: 
+    values: [False, True]
+  model.AttentionNorm:
+    values: [False, True]
+  optimizer.radius_scale:
+    values: [1.1, 1.2, 1.3]
+name: RSSGD:spec_ablation
 project: 355M|QWEN|noNorm|Token8.9B|bs1024|bf16

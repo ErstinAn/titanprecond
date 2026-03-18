@@ -61,5 +61,5 @@ parameters:
   train.min_lr_ratio:
     values: [0.02]
 
-name: SSO:frob_lr_sweep
+name: SSO:frob_lr_runtime_test
 project: 355M|QWEN|Token8.9B|bs1024|bf16

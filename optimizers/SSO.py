@@ -57,12 +57,12 @@ def h_func(M, Theta, lmbda, buffer):
     # buffer = M + lambda * Theta
     buffer.copy_(M).add_(Theta, alpha=lmbda)
     # 计算 msign
-    sign_matrix = zeropower_via_PolarExpress(buffer, steps=10)
+    sign_matrix = zeropower_via_PolarExpress(buffer, steps=5)
     # 计算内积 (element-wise 乘法求和，等价于 tr(Theta^T @ sign_matrix))
     return torch.sum(Theta * sign_matrix)
 
 
-def find_bisection_bounds(func, M, Theta, buffer, start=0.0, init_step=1e-1, max_iters=20):
+def find_bisection_bounds(func, M, Theta, buffer, start=0.0, init_step=1e-3, max_iters=4):
     h_start = func(M, Theta, start, buffer).item()
     if h_start == 0.0:
         return start, start
@@ -88,7 +88,7 @@ def find_bisection_bounds(func, M, Theta, buffer, start=0.0, init_step=1e-1, max
         
     raise RuntimeError("Failed to bracket the root.")
 
-def solve_bisection(func, M, Theta, lower, upper, buffer, tol=2e-4, max_iters=20):
+def solve_bisection(func, M, Theta, lower, upper, buffer, tol=2e-4, max_iters=8):
     for i in range(max_iters):
         mid = (lower + upper) / 2.0
         h_mid = func(M, Theta, mid, buffer).item()
