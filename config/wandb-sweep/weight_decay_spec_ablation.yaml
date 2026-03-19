@@ -47,7 +47,7 @@ parameters:
   optimizer.constraint_type:
     values: ['spec']
   optimizer.qkv_split:
-    values: [False, True]
+    values: [False]
   optimizer.weight_decay:
     values: [0.0, 0.1]
   optimizer.learning_rate:
@@ -63,5 +63,5 @@ parameters:
   train.global_clip_value:
     values: [0.0]
 
-name: spec_weight_decay_ablation
+name: spec_qkv:false_weight_decay_ablation
 project: weight_decay_ablation
