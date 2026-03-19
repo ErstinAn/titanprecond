@@ -19,7 +19,7 @@ command:
   - 'model=gpt2_medium'
   - 'train.train_steps=8500' 
   - 'train.batch_size=32' 
-  - 'train.gradient_accumulation_steps=4' # Effective batch size = 16 * 16 * 4 = 1024
+  - 'train.gradient_accumulation_steps=4' # Effective batch size = 8 * 32 * 4 = 1024
   - 'train.val_iters=850'      # Validate every 2400 steps (10 validations over 24000 steps)
   - 'train.test_batch_size=128'  # Match training batch_size for memory consistency
   - 'dataset.dataset_path="/datasets/jasonjx/data"'  # should be "/datasets/jasonjx/data" "/mnt/disks/local/ka56_workspace/data"
