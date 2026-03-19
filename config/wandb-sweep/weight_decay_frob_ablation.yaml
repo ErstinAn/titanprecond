@@ -45,7 +45,7 @@ parameters:
   optimizer:
     values: ['RSSGD', 'MuonH']
   optimizer.constraint_type:
-    values: ['spec']
+    values: ['frob']
   optimizer.qkv_split:
     values: [False]
   optimizer.weight_decay:

@@ -63,5 +63,5 @@ parameters:
   train.global_clip_value:
     values: [0.0]
 
-name: spec_qkv:false_weight_decay_ablation
+name: spec_weight_decay_ablation
 project: weight_decay_ablation
