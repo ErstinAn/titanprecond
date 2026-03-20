@@ -162,14 +162,50 @@ class TrainingMonitor:
 
         return {"parameters": param_metrics["parameters"], "gradients": grad_metrics["gradients"]}
 
+    def monitor_optimizer_state_light(self, optimizer) -> Dict[str, float]:
+        """
+        Read pre-computed similarity and angle_rotation from optimizer state.
+        Designed to be called every step (no computation, just reads state).
+
+        Returns:
+            Flat dictionary of metrics ready for wandb.log().
+        """
+        metrics = {}
+
+        if hasattr(optimizer, 'optimizers'):
+            for opt_idx, opt in enumerate(optimizer.optimizers):
+                if not (hasattr(opt, 'param_groups') and hasattr(opt, 'state')):
+                    continue
+                for group in opt.param_groups:
+                    param_name = group.get('name', f'unknown_param_{opt_idx}')
+                    clean_name = param_name.replace('.', '_').replace('/', '_')
+                    for param in group['params']:
+                        if param not in opt.state:
+                            continue
+                        state = opt.state[param]
+
+                        for key in ('similarity', 'angle_rotation'):
+                            if key not in state:
+                                continue
+                            val = state[key]
+                            if val.ndim == 0:
+                                # Scalar
+                                metrics[f"{key}/{clean_name}"] = val.item()
+                            else:
+                                # Per-head tensor
+                                for i in range(val.numel()):
+                                    metrics[f"{key}/{clean_name}_head{i}"] = val[i].item()
+
+        return metrics
+
     def monitor_optimizer_state(self, optimizer) -> Dict[str, float]:
         """
-        Monitor optimizer state (e.g., cosine similarity between momentum and update).
+        Monitor optimizer state (e.g., h_func).
+        similarity and angle_rotation are logged per-step via monitor_optimizer_state_light.
 
         Returns:
             Dictionary with optimizer state metrics
         """
-        sim_metrics = {}
         FuncValue_metrics = {}
 
         if hasattr(optimizer, 'optimizers'):
@@ -182,12 +218,10 @@ class TrainingMonitor:
                         for param in group['params']:
                             if param in opt.state:
                                 state = opt.state[param]
-                                if 'similarity' in state:
-                                    sim_metrics[f"similarity_{clean_name}"] = state['similarity'].item()
                                 if 'h_func' in state:
                                     FuncValue_metrics[f"func_value_{clean_name}"] = state['h_func'] if isinstance(state['h_func'], float) else state['h_func'].item()
 
-        return {"similarity": sim_metrics, "h_func": FuncValue_metrics}
+        return {"h_func": FuncValue_metrics}
 
     def register_monitoring_hooks(self, model: nn.Module):
         """Register forward hooks for monitoring SwiGLU internals and QK logits.
@@ -425,13 +459,9 @@ class TrainingMonitor:
                 if self.rank == 0:
                     print(f"[Monitor] Step {step}: Parameter monitoring failed: {e}")
 
-            # Monitor optimizer state (e.g., cosine similarity)
+            # Monitor optimizer state (h_func only; similarity/angle logged per-step)
             try:
                 opt_state_metrics = self.monitor_optimizer_state(optimizer)
-                if opt_state_metrics.get("similarity"):
-                    all_metrics["similarity"] = opt_state_metrics["similarity"]
-                    if self.rank == 0:
-                        print(f"[Monitor] Step {step}: Similarity OK")
                 if opt_state_metrics.get("h_func"):
                     all_metrics["h_func"] = opt_state_metrics["h_func"]
                     if self.rank == 0:

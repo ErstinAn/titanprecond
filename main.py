@@ -315,6 +315,13 @@ def main(cfg: DictConfig):
         # Optimizer step
         optimizer_class.step()
 
+        # Log per-step optimizer metrics (similarity, angle_rotation)
+        if monitor is not None and rank == 0:
+            light_metrics = monitor.monitor_optimizer_state_light(optimizer_class)
+            if light_metrics:
+                light_metrics["global_step"] = step
+                wandb.log(light_metrics)
+
         optimizer_class.zero_grad(set_to_none=True)
         for lr_scheduler in lr_scheduler_list:
             lr_scheduler.step()

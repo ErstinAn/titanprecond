@@ -16,49 +16,32 @@ import pdb
 import tiktoken
 from tqdm import tqdm
 import random
-import time
 from torch.utils.data.distributed import DistributedSampler
 from torch import distributed as dist
 
 
 def load_train_test_loaders(cfg):
-    # Only rank 0 should prepare data; other ranks wait at barrier
-    if cfg.train.DDP and dist.is_initialized():
-        rank = dist.get_rank()
-    else:
-        rank = 0
-
     if 'shakespeare' in cfg.dataset.dataset_name:
-        if rank == 0 and not os.path.exists(os.path.join(cfg.dataset.dataset_path, cfg.dataset.dataset_name, 'train.bin')):
+        if not os.path.exists(os.path.join(cfg.dataset.dataset_path, cfg.dataset.dataset_name, 'train.bin')):
             prepare_shakespeare_dataset(cfg.dataset.dataset_name, cfg.dataset.dataset_path)
-        if cfg.train.DDP:
-            dist.barrier()
         with open(os.path.join(cfg.dataset.dataset_path, cfg.dataset.dataset_name, 'meta.pkl'), 'rb') as f:
             meta = pickle.load(f)
         OmegaConf.update(cfg, 'dataset.vocab_size', meta['vocab_size'])
     elif cfg.dataset.dataset_name == 'openwebtext':
-        data_dir = os.path.join(cfg.dataset.dataset_path, cfg.dataset.dataset_name)
-        done_file = os.path.join(data_dir, '.prep_done')
-        if rank == 0:
-            if not os.path.exists(os.path.join(data_dir, 'val.bin')):
-                prepare_openwedtext_dataset(cfg.dataset.dataset_name, cfg.dataset.dataset_path)
-            # Signal that data is ready (idempotent if already exists)
-            if not os.path.exists(done_file):
-                with open(done_file, 'w') as f:
-                    f.write('done')
-        elif cfg.train.DDP:
-            # Poll for sentinel file — no NCCL timeout risk
-            while not os.path.exists(done_file):
-                time.sleep(30)
-        if cfg.train.DDP:
-            dist.barrier()  # Quick final sync — all ranks already past file check
+        if not os.path.exists(os.path.join(cfg.dataset.dataset_path, cfg.dataset.dataset_name, 'val.bin')):
+            prepare_openwebtext_dataset(cfg.dataset.dataset_name, cfg.dataset.dataset_path)
+    elif cfg.dataset.dataset_name == 'C4':
+        if not os.path.exists(os.path.join(cfg.dataset.dataset_path, cfg.dataset.dataset_name, 'val.bin')):
+            prepare_c4_dataset(cfg.dataset.dataset_name, cfg.dataset.dataset_path)
     else:
         raise ValueError(f"Unexpected dataset_name: {cfg.dataset.dataset_name}")
+    if cfg.train.DDP:
+        dist.barrier()
     Train_Dataset = LanguageModelDataset(cfg.dataset.dataset_name, cfg.dataset.dataset_path, 
                                         'train', cfg.model.block_size, seed = cfg.train.seed)
     Test_Dataset = LanguageModelDataset(cfg.dataset.dataset_name, cfg.dataset.dataset_path, 'val', 
                                         cfg.model.block_size, seed =  cfg.train.seed)
-    train_loader = DataLoader(Train_Dataset, batch_size = cfg.train.batch_size, num_workers = 4)
+    train_loader = DataLoader(Train_Dataset, batch_size = cfg.train.batch_size, num_workers = 4, pin_memory=True, persistent_workers=True)
     
     test_loader = DataLoader(Test_Dataset, batch_size=cfg.train.test_batch_size, num_workers=4, pin_memory=True, persistent_workers=True)
     if cfg.train.DDP:
@@ -103,13 +86,12 @@ class LanguageModelDataset(torch.utils.data.IterableDataset):
             step += 1
             yield x, y
     
-def prepare_openwedtext_dataset(dataset_name, data_path):
+def prepare_openwebtext_dataset(dataset_name, data_path):
     print('==> Preparing OpenWebText dataset...')
     file_path = os.path.join(data_path, dataset_name)
     os.makedirs(os.path.join(data_path, dataset_name), exist_ok=True)
     enc = tiktoken.get_encoding("gpt2")
-    hf_cache_dir = os.path.join(data_path, ".hf_cache")
-    dataset = load_dataset("openwebtext", num_proc = 8, trust_remote_code=True, cache_dir=hf_cache_dir)
+    dataset = load_dataset("openwebtext", num_proc = 8, trust_remote_code=True)
     split_dataset = dataset['train'].train_test_split(test_size = 0.0005, seed = 2357, shuffle = True)
     split_dataset['val'] = split_dataset.pop('test')
     def process(example):
@@ -141,8 +123,39 @@ def prepare_openwedtext_dataset(dataset_name, data_path):
 def prepare_c4_dataset(dataset_name, data_path):
     print('==> Preparing C4 dataset...')
     file_path = os.path.join(data_path, dataset_name)
-    os.makedirs(os.path.join(data_path, dataset_name), exist_ok=True)
-    tiktoken.get
+    os.makedirs(file_path, exist_ok=True)
+    enc = tiktoken.get_encoding("gpt2")
+
+    dataset = load_dataset("allenai/c4", "en", trust_remote_code=True)
+    # C4 already has train/validation splits
+
+    def process(example):
+        ids = enc.encode_ordinary(example['text'])
+        ids.append(enc.eot_token)
+        out = {'ids': ids, 'len': len(ids)}
+        return out
+
+    tokenized = {}
+    for split_name, hf_split in [('train', 'train'), ('val', 'validation')]:
+        tokenized[split_name] = dataset[hf_split].map(
+            process,
+            remove_columns=['text', 'timestamp', 'url'],
+            desc=f"tokenizing {split_name}",
+            num_proc=8,
+        )
+
+    for split, dset in tokenized.items():
+        arr_len = np.sum(dset['len'], dtype=np.uint64)
+        filename = os.path.join(file_path, f'{split}.bin')
+        arr = np.memmap(filename, dtype=np.uint16, mode='w+', shape=(arr_len,))
+        num_shards = 1024 if split == 'train' else 8
+        idx = 0
+        for batch_idx in tqdm(range(num_shards), desc=f'writing {filename}'):
+            batch = dset.shard(num_shards=num_shards, index=batch_idx, contiguous=True).with_format('numpy')
+            arr_batch = np.concatenate(batch['ids'])
+            arr[idx: idx + len(arr_batch)] = arr_batch
+            idx += len(arr_batch)
+        arr.flush()
 
 
 def prepare_shakespeare_dataset(dataset_name, data_path):
@@ -227,3 +240,4 @@ def prepare_shakespeare_dataset(dataset_name, data_path):
 # vocab size: 65
 # train has 1003854 tokens
 # val has 111540 tokens
+

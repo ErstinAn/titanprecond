@@ -16,8 +16,8 @@ export wandb_project="123M|QWEN|noNorm|Token3.77B|bs1024|bf16"
 export dataset_path="/mnt/disks/local/ka56_workspace/data" # should be "/home/jasonjx/data" for 1B sweep
 export dataset="openwebtext"
 export model="gpt2_small"
-export sweep_config="/home/ka56/Manifold_Muon/config/wandb-sweep/weight_decay_spec_ablation.yaml"
-export sweep_count=12
+export sweep_config="/home/ka56/Manifold_Muon/config/wandb-sweep/rotation_ablation.yaml"
+export sweep_count=1
 
 # Count number of GPUs
 gpu_count=$(echo $cuda_devices | tr ',' '\n' | wc -l)

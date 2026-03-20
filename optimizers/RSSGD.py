@@ -64,6 +64,7 @@ class RSSGD(torch.optim.Optimizer):
             momentum=cfg.optimizer.beta1,
             constraint_type=getattr(cfg.optimizer, 'constraint_type', 'fro'),
             radius_scale=getattr(cfg.optimizer, 'radius_scale', 2.0),
+            update_radius_ratio = getattr(cfg.optimizer, 'update_radius_ratio', 1.0)
         )
 
         # Read QK split config (needed for reshape when computing R)
@@ -128,6 +129,7 @@ class RSSGD(torch.optim.Optimizer):
             momentum = group['momentum']
             ctype = group['constraint_type']
             R = group['radius']
+            update_ratio = group['update_radius_ratio']
 
             for p in group['params']:
                 if p.grad is None:
@@ -157,6 +159,8 @@ class RSSGD(torch.optim.Optimizer):
                 if len(state) == 0:
                     state['momentum_buffer'] = torch.zeros_like(grad)
                     state['step'] = 0
+                    state['similarity'] = torch.tensor(0.0)
+                    state['angle_rotation'] = torch.tensor(0.0)
                     if self.log_update:
                         state['update'] = torch.zeros_like(p.grad)
                     if 'spec' in ctype:
@@ -177,6 +181,7 @@ class RSSGD(torch.optim.Optimizer):
                     # Compute v = W^T u / ||W^T u|| (reuse u from last retraction, no power iteration)
                     v = torch.matmul(weight_view.transpose(-2, -1), u)
                     v = v / (v.norm(dim=-2, keepdim=True) + 1e-8)
+                    Theta = u @ v.transpose(-2, -1)
 
                     Mv = torch.matmul(buf, v)
                     alpha = torch.matmul(u.transpose(-2, -1), Mv)
@@ -186,6 +191,7 @@ class RSSGD(torch.optim.Optimizer):
                     dim_reduce = (-2, -1) if weight_view.ndim == 3 else None
                     w_norm = weight_view.norm(p='fro', dim=dim_reduce, keepdim=True)
                     W_dir = weight_view / (w_norm ** 2 + 1e-8)
+                    Theta = W_dir
                     if weight_view.ndim == 3:
                         alpha = (buf * W_dir).sum(dim=(-2, -1), keepdim=True)
                     else:
@@ -219,7 +225,17 @@ class RSSGD(torch.optim.Optimizer):
                 if update_direction.shape != weight_view.shape:
                     update_direction = update_direction.view_as(weight_view)
                 update_direction = update_direction.to(weight_view.dtype)
-                
+                # Compute cosine similarity for monitoring (only for spec/frob which define Theta)
+                if 'spec' in ctype or 'frob' in ctype:
+                    if update_direction.ndim == 3:
+                        # Per-head cosine similarity for 3D tensors
+                        num = (Theta * update_direction).sum(dim=(-2, -1))
+                        den = Theta.norm(dim=(-2, -1)) * update_direction.norm(dim=(-2, -1)) + 1e-8
+                        state['similarity'] = num / den  # shape (h,)
+                    else:
+                        state['similarity'] = torch.sum(Theta * update_direction) / (Theta.norm() * update_direction.norm() + 1e-8)
+                else:
+                    state['similarity'] = torch.tensor(0.0)
 
                 # === 5. Normalization of Update O ===
                 if 'spec' in ctype:
@@ -242,7 +258,7 @@ class RSSGD(torch.optim.Optimizer):
                     raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spec', 'kaiyue_spec', 'frob', 'kaiyue_frob', 'oobl', or 'iobl'.")
                 # === 5. Update ===
                 state['step'] += 1
-
+                old_weight = weight_view.clone()
                 if group['weight_decay'] > 0:
                     weight_view.mul_(1 - lr * group['weight_decay'])
 
@@ -252,11 +268,10 @@ class RSSGD(torch.optim.Optimizer):
                         state['update'].copy_(rearrange(update_direction, 'h d n -> (h d) n', h=reshape_heads))
                     else:
                         state['update'].copy_(update_direction)
-
                 if isinstance(R, (int, float)):
-                    weight_view.add_(update_direction, alpha=-lr * R)
+                    weight_view.add_(update_direction, alpha=-lr * update_ratio *R)
                 else:
-                    weight_view.add_(-lr * update_direction * R)
+                    weight_view.add_(-lr * update_direction * update_ratio * R)
 
                 # === 6. Retraction ===
                 if 'spec' in ctype:
@@ -274,7 +289,15 @@ class RSSGD(torch.optim.Optimizer):
 
                 scale_factor = R / (current_val + 1e-8)
                 weight_view.mul_(scale_factor)
-
+                # Compute angle of rotation in radians for monitoring
+                if old_weight.ndim == 3:
+                    # Per-head angle for 3D tensors
+                    cos_angle = (old_weight * weight_view).sum(dim=(-2, -1)) / (old_weight.norm(dim=(-2, -1)) * weight_view.norm(dim=(-2, -1)))
+                    state['angle_rotation'] = torch.acos(cos_angle.clamp(-1, 1))  # shape (h,)
+                else:
+                    cos_angle = (old_weight * weight_view).sum() / (old_weight.norm() * weight_view.norm())
+                    state['angle_rotation'] = torch.acos(cos_angle.clamp(-1, 1))
+                del old_weight  # Free memory
                 # === 7. Copy Back ===
                 if is_reshaped:
                     if any(qname in group['name'] for qname in self.q_names):
