@@ -232,14 +232,14 @@ class RSSGD(torch.optim.Optimizer):
                     update_direction = update_direction.view_as(weight_view)
                 update_direction = update_direction.to(weight_view.dtype)
                 # Compute cosine similarity for monitoring (only for spec/frob which define Theta)
-                if 'frob' in ctype:
-                    if update_direction.ndim == 3:
-                        # Per-head cosine similarity for 3D tensors
-                        num = (Theta * update_direction).sum(dim=(-2, -1))
-                        den = Theta.norm(dim=(-2, -1)) * update_direction.norm(dim=(-2, -1)) + 1e-8
-                        state['similarity'] = num / den  # shape (h,)
-                    else:
-                        state['similarity'] = torch.sum(Theta * update_direction) / (Theta.norm() * update_direction.norm() + 1e-8)
+                
+                if update_direction.ndim == 3:
+                    # Per-head cosine similarity for 3D tensors
+                    num = (Theta * update_direction).sum(dim=(-2, -1))
+                    den = Theta.norm(dim=(-2, -1)) * update_direction.norm(dim=(-2, -1)) + 1e-8
+                    state['similarity'] = num / den  # shape (h,)
+                else:
+                    state['similarity'] = torch.sum(Theta * update_direction) / (Theta.norm() * update_direction.norm() + 1e-8)
 
                 # === 5. Normalization of Update O ===
                 if 'spec' in ctype:

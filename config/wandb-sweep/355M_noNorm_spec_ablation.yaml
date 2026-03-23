@@ -22,7 +22,7 @@ command:
   - 'train.gradient_accumulation_steps=4' # Effective batch size = 8 * 32 * 4 = 1024
   - 'train.val_iters=850'      # Validate every 2400 steps (10 validations over 24000 steps)
   - 'train.test_batch_size=128'  # Match training batch_size for memory consistency
-  - 'dataset.dataset_path="/datasets/jasonjx/data"'  # should be "/datasets/jasonjx/data" "/mnt/disks/local/ka56_workspace/data"
+  - 'dataset.dataset_path="/mnt/disks/local/ka56_workspace/data"'  # should be "/datasets/jasonjx/data" "/mnt/disks/local/ka56_workspace/data"
   - 'train.verbose=False'
   - 'train.monitor_enabled=False' #should be true
   - 'train.DDP=True'
@@ -60,12 +60,14 @@ parameters:
   train.min_lr_ratio:
     values: [0.02]
   model.QK_norm: 
-    values: [True]
+    values: [False, True]
+  train.warmup_steps:
+    values: [850, 0]
   model.embed_norm: 
-    values: [False, True]
+    values: [True]
   model.AttentionNorm:
-    values: [False, True]
+    values: [True]
   optimizer.radius_scale:
-    values: [1.1, 1.2, 1.3]
-name: RSSGD:spec_ablation
+    values: [1.2]
+name: RSSGD:spec_QKnorm|warmup_ablation
 project: 355M|QWEN|noNorm|Token8.9B|bs1024|bf16
