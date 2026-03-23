@@ -32,6 +32,7 @@ command:
   - 'train.warmup_factor=1e-3'
   - 'train.min_lr_ratio=0.02'
   - 'train.checkpoint.enabled=False'
+  - 'train.use_lrschedule=False'
   - ${args_no_hyphens}
 # —————————————————— This is the hyperparams for tuning ——————————————————
 
@@ -52,10 +53,12 @@ parameters:
     values: [0.0]
   optimizer.learning_rate:
     values: [0.01]
+  train.warmup_factor: 
+    values: [1.0]
   optimizer.radius_scale:
     values: [2.0]
   optimizer.update_radius_ratio:
-    values: [0.1, 0.5, 1.0, 2.0, 5.0]
+    values: [1.0, 0.1, 0.5, 2.0, 5.0]
   model.QK_norm:
     values: [True]
   model.n_kv_head:
@@ -65,5 +68,6 @@ parameters:
   train.global_clip_value:
     values: [0.0]
 
-name: spec_rotation_ablation
+name: spec_rotation_ablation_fixedlr
 project: rotation_angle_ablation
+# rotation_angle_ablation

@@ -413,8 +413,9 @@ def main(cfg: DictConfig):
         optimizer_class.step()
 
         optimizer_class.zero_grad(set_to_none=True)
-        for lr_scheduler in lr_scheduler_list:
-            lr_scheduler.step()
+        if cfg.train.use_lrschedule:
+            for lr_scheduler in lr_scheduler_list:
+                lr_scheduler.step()
 
         if cfg.train.DDP:
             reduced_loss = loss_acc.clone()

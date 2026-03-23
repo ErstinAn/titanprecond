@@ -159,16 +159,22 @@ class RSSGD(torch.optim.Optimizer):
                 if len(state) == 0:
                     state['momentum_buffer'] = torch.zeros_like(grad)
                     state['step'] = 0
-                    state['similarity'] = torch.tensor(0.0)
-                    state['angle_rotation'] = torch.tensor(0.0)
+                    if 'frob' in ctype:
+                        state['similarity'] = torch.tensor(0.0)
+                        state['angle_rotation'] = torch.tensor(0.0)
+                    if 'spec' in ctype:
+                        state['similarity_u'] = torch.tensor(0.0)
+                        state['similarity_v'] = torch.tensor(0.0)
+                        state['angle_rotation_bound'] = torch.tensor(0.0)
                     if self.log_update:
                         state['update'] = torch.zeros_like(p.grad)
                     if 'spec' in ctype:
                         b, m, _ = (weight_view.shape if weight_view.ndim == 3 else (1, *weight_view.shape))
                         u_init = torch.randn(b, m, 1, device=p.device, dtype=p.dtype)
                         u_init = u_init / (u_init.norm(dim=1, keepdim=True) + 1e-8)
-                        u, _, sigma = power_iteration_warm_start(weight_view, u_init, steps=5)
+                        u, v, sigma = power_iteration_warm_start(weight_view, u_init, steps=5)
                         state['u'] = u
+                        state['v'] = v
                         state['sigma'] = sigma
 
                 buf = state['momentum_buffer']
@@ -226,7 +232,7 @@ class RSSGD(torch.optim.Optimizer):
                     update_direction = update_direction.view_as(weight_view)
                 update_direction = update_direction.to(weight_view.dtype)
                 # Compute cosine similarity for monitoring (only for spec/frob which define Theta)
-                if 'spec' in ctype or 'frob' in ctype:
+                if 'frob' in ctype:
                     if update_direction.ndim == 3:
                         # Per-head cosine similarity for 3D tensors
                         num = (Theta * update_direction).sum(dim=(-2, -1))
@@ -234,8 +240,6 @@ class RSSGD(torch.optim.Optimizer):
                         state['similarity'] = num / den  # shape (h,)
                     else:
                         state['similarity'] = torch.sum(Theta * update_direction) / (Theta.norm() * update_direction.norm() + 1e-8)
-                else:
-                    state['similarity'] = torch.tensor(0.0)
 
                 # === 5. Normalization of Update O ===
                 if 'spec' in ctype:
@@ -275,28 +279,45 @@ class RSSGD(torch.optim.Optimizer):
 
                 # === 6. Retraction ===
                 if 'spec' in ctype:
-                    u_ret, _, sigma_ret = power_iteration_warm_start(weight_view, state['u'], steps=5)
+                    u_ret, v_ret, sigma_ret = power_iteration_warm_start(weight_view, state['u'], steps=10)
+                    scale_factor = R / (sigma_ret + 1e-8)
+                    weight_view.mul_(scale_factor)
+                    state['similarity_u'] = 1 - (torch.sum(state['u'] * u_ret) / (state['u'].norm() * u_ret.norm())) ** 2
+                    state['similarity_u'].sqrt_()
+                    state['similarity_v'] = 1 - (torch.sum(state['v'] * v_ret) / (state['v'].norm() * v_ret.norm())) ** 2
+                    state['similarity_v'].sqrt_()
+                    sigma_2 = power_iteration_random_init(weight_view - R * u_ret @ v_ret.t(), steps=20)
+                    if R - sigma_2 > 1e-8:
+                        state['angle_rotation_bound'] = (lr * update_ratio * R) / (R - sigma_2)
+                    else:
+                        state['angle_rotation_bound'] = torch.tensor(0.0)
                     state['u'] = u_ret
+                    state['v'] = v_ret
                     state['sigma'] = sigma_ret
-                    current_val = sigma_ret
                 elif 'frob' in ctype:
                     dim_reduce = (-2, -1) if weight_view.ndim == 3 else None
                     current_val = weight_view.norm(p='fro', dim=dim_reduce, keepdim=True)
+                    scale_factor = R / (current_val + 1e-8)
+                    weight_view.mul_(scale_factor)
                 elif ctype == 'oobl':
                     current_val = weight_view.norm(p=2, dim=-1, keepdim=True)
+                    scale_factor = R / (current_val + 1e-8)
+                    weight_view.mul_(scale_factor)
                 elif ctype == 'iobl':
                     current_val = weight_view.norm(p=2, dim=-2, keepdim=True)
+                    scale_factor = R / (current_val + 1e-8)
+                    weight_view.mul_(scale_factor)
 
-                scale_factor = R / (current_val + 1e-8)
-                weight_view.mul_(scale_factor)
+                
                 # Compute angle of rotation in radians for monitoring
-                if old_weight.ndim == 3:
-                    # Per-head angle for 3D tensors
-                    cos_angle = (old_weight * weight_view).sum(dim=(-2, -1)) / (old_weight.norm(dim=(-2, -1)) * weight_view.norm(dim=(-2, -1)))
-                    state['angle_rotation'] = torch.acos(cos_angle.clamp(-1, 1))  # shape (h,)
-                else:
-                    cos_angle = (old_weight * weight_view).sum() / (old_weight.norm() * weight_view.norm())
-                    state['angle_rotation'] = torch.acos(cos_angle.clamp(-1, 1))
+                if 'frob' in ctype:
+                    if old_weight.ndim == 3:
+                        # Per-head angle for 3D tensors
+                        cos_angle = (old_weight * weight_view).sum(dim=(-2, -1)) / (old_weight.norm(dim=(-2, -1)) * weight_view.norm(dim=(-2, -1)))
+                        state['angle_rotation'] = torch.acos(cos_angle.clamp(-1, 1))  # shape (h,)
+                    else:
+                        cos_angle = (old_weight * weight_view).sum() / (old_weight.norm() * weight_view.norm())
+                        state['angle_rotation'] = torch.acos(cos_angle.clamp(-1, 1))
                 del old_weight  # Free memory
                 # === 7. Copy Back ===
                 if is_reshaped:

@@ -323,10 +323,11 @@ def main(cfg: DictConfig):
                 wandb.log(light_metrics)
 
         optimizer_class.zero_grad(set_to_none=True)
-        for lr_scheduler in lr_scheduler_list:
-            lr_scheduler.step()
-        
-        
+        if cfg.train.use_lrschedule:
+            for lr_scheduler in lr_scheduler_list:
+                lr_scheduler.step()
+
+
         if cfg.train.DDP:
             reduced_loss = loss_acc.clone()
             dist.reduce(reduced_loss, dst = 0)

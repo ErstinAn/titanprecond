@@ -184,17 +184,17 @@ class TrainingMonitor:
                             continue
                         state = opt.state[param]
 
-                        for key in ('similarity', 'angle_rotation'):
+                        for key in ('similarity', 'angle_rotation', 'similarity_u', 'similarity_v', 'angle_rotation_bound'):
                             if key not in state:
                                 continue
                             val = state[key]
                             if val.ndim == 0:
                                 # Scalar
-                                metrics[f"{key}/{clean_name}"] = val.item()
+                                metrics[f"rotation/{clean_name}_{key}"] = val.item()
                             else:
                                 # Per-head tensor
                                 for i in range(val.numel()):
-                                    metrics[f"{key}/{clean_name}_head{i}"] = val[i].item()
+                                    metrics[f"rotation/{clean_name}_head{i}_{key}"] = val[i].item()
 
         return metrics
 

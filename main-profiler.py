@@ -340,9 +340,10 @@ def main(cfg: DictConfig):
                 with record_function("zero_grad"):
                     optimizer_class.zero_grad(set_to_none=True)
 
-                with record_function("lr_scheduler_step"):
-                    for lr_scheduler in lr_scheduler_list:
-                        lr_scheduler.step()
+                if cfg.train.use_lrschedule:
+                    with record_function("lr_scheduler_step"):
+                        for lr_scheduler in lr_scheduler_list:
+                            lr_scheduler.step()
 
             # ── Logging ──
             if cfg.train.DDP:
