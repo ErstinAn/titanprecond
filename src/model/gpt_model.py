@@ -456,7 +456,7 @@ class GPT(nn.Module):
         x = self.final_norm(x)
 
         # Forward the lm_head (compute logits)
-        self.config.softcap = 30.0 # default softcap value, can be tuned
+        softcap = self.config.softcap
         if targets is not None:
             # training mode: compute and return the loss
             # TODO: experiment with Liger Kernels / chunked cross-entropy etc.
