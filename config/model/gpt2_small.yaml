@@ -11,3 +11,4 @@ weight_tie: True
 vocab_size: ${dataset.vocab_size}
 embed_norm: True
 AttentionNorm: False
+softcap: 15.0

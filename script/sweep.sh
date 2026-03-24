@@ -16,7 +16,7 @@ export wandb_project="123M|QWEN|noNorm|Token3.77B|bs1024|bf16"
 export dataset_path="/mnt/disks/local/ka56_workspace/data" # should be "/home/jasonjx/data" for 1B sweep
 export dataset="openwebtext"
 export model="gpt2_small"
-export sweep_config="/home/ka56/Manifold_Muon/config/wandb-sweep/355M_noNorm_spec_ablation.yaml"
+export sweep_config="/home/ka56/Manifold_Muon/config/wandb-sweep/120M_SSO_spec_lrsweep.yaml"
 export sweep_count=1
 
 # Count number of GPUs
