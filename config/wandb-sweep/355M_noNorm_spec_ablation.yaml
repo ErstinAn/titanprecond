@@ -13,13 +13,13 @@ command:
   - -m
   - torch.distributed.run
   - --standalone
-  - --nproc_per_node=8 # 
+  - --nproc_per_node=4 # 
   - ${program}
   - 'dataset=openwebtext'
   - 'model=gpt2_medium'
   - 'train.train_steps=8500' 
   - 'train.batch_size=32' 
-  - 'train.gradient_accumulation_steps=4' # Effective batch size = 8 * 32 * 4 = 1024
+  - 'train.gradient_accumulation_steps=8' # Effective batch size = 8 * 32 * 4 = 1024
   - 'train.val_iters=850'      # Validate every 2400 steps (10 validations over 24000 steps)
   - 'train.test_batch_size=128'  # Match training batch_size for memory consistency
   - 'dataset.dataset_path="/mnt/disks/local/ka56_workspace/data"'  # should be "/datasets/jasonjx/data" "/mnt/disks/local/ka56_workspace/data"
@@ -60,14 +60,14 @@ parameters:
   train.min_lr_ratio:
     values: [0.02]
   model.QK_norm: 
-    values: [False, True]
+    values: [True]
   train.warmup_steps:
-    values: [850, 0]
+    values: [0]
   model.embed_norm: 
     values: [True]
   model.AttentionNorm:
     values: [True]
   optimizer.radius_scale:
     values: [1.2]
-name: RSSGD:spec_QKnorm|warmup_ablation
+name: RSSGD:spec_QKnorm:True|warmup:False_ablation
 project: 355M|QWEN|noNorm|Token8.9B|bs1024|bf16

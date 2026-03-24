@@ -232,7 +232,6 @@ class RSSGD(torch.optim.Optimizer):
                     update_direction = update_direction.view_as(weight_view)
                 update_direction = update_direction.to(weight_view.dtype)
                 # Compute cosine similarity for monitoring (only for spec/frob which define Theta)
-                
                 if update_direction.ndim == 3:
                     # Per-head cosine similarity for 3D tensors
                     num = (Theta * update_direction).sum(dim=(-2, -1))
@@ -279,7 +278,7 @@ class RSSGD(torch.optim.Optimizer):
 
                 # === 6. Retraction ===
                 if 'spec' in ctype:
-                    u_ret, v_ret, sigma_ret = power_iteration_warm_start(weight_view, state['u'], steps=10)
+                    u_ret, v_ret, sigma_ret = power_iteration_warm_start(weight_view, state['u'], steps=5)
                     scale_factor = R / (sigma_ret + 1e-8)
                     weight_view.mul_(scale_factor)
                     state['similarity_u'] = 1 - (torch.sum(state['u'] * u_ret) / (state['u'].norm() * u_ret.norm())) ** 2

@@ -35,73 +35,186 @@ def zeropower_via_PolarExpress(G: torch.Tensor , steps: int) -> torch.Tensor:
 def power_iteration(W, steps=1):
     """
     Computes the top singular value and vectors (sigma, u, v) using Power Iteration.
-    Approximates SVD top component: W \approx sigma * u @ v.T
+    Supports both 2D (m, n) and 3D (b, m, n) tensors.
+    Returns:
+        2D: (scalar sigma, (m,1) u, (n,1) v)
+        3D: ((b,) sigma, (b,m,1) u, (b,n,1) v)
     """
-    # Initialize u if not provided (usually we reuse state, but here simple start)
-    m, n = W.shape
-    u = torch.randn(m, 1, device=W.device, dtype=W.dtype)
-    u = u / u.norm()
-    
+    is_3d = W.ndim == 3
+    if not is_3d:
+        W = W.unsqueeze(0)
+
+    b, m, n = W.shape
+    u = torch.randn(b, m, 1, device=W.device, dtype=W.dtype)
+    u = u / (u.norm(dim=1, keepdim=True) + 1e-8)
+
     v = None
     for _ in range(steps):
-        v = W.t() @ u
-        v = v / v.norm()
-        u = W @ v
-        u = u / u.norm()
-        
-    # Calculate sigma: u.T @ W @ v
-    sigma = (u.t() @ W @ v).item()
+        v = torch.bmm(W.transpose(1, 2), u)
+        v = v / (v.norm(dim=1, keepdim=True) + 1e-8)
+        u = torch.bmm(W, v)
+        u = u / (u.norm(dim=1, keepdim=True) + 1e-8)
+
+    sigma = torch.bmm(torch.bmm(u.transpose(1, 2), W), v)  # (b, 1, 1)
+
+    if not is_3d:
+        u = u.squeeze(0)
+        v = v.squeeze(0)
+        sigma = sigma.squeeze(0).squeeze(-1).squeeze(-1)
+    else:
+        sigma = sigma.squeeze(-1).squeeze(-1)  # (b,)
+
     return sigma, u, v
+
+def power_iteration_warm_start(W, u_init, steps=1):
+    """
+    Power iteration with cached u_init for warm start.
+    Supports both 2D and 3D tensors.
+    Returns: (u, v, sigma)
+    """
+    is_3d = W.ndim == 3
+    if not is_3d:
+        W = W.unsqueeze(0)
+        if u_init.ndim == 2:
+            u_init = u_init.unsqueeze(0)
+
+    u = u_init
+    v = None
+    for _ in range(steps):
+        v = torch.bmm(W.transpose(1, 2), u)
+        v = v / (v.norm(dim=1, keepdim=True) + 1e-8)
+        u = torch.bmm(W, v)
+        u = u / (u.norm(dim=1, keepdim=True) + 1e-8)
+
+    sigma = torch.bmm(torch.bmm(u.transpose(1, 2), W), v)
+
+    if not is_3d:
+        u, v, sigma = u.squeeze(0), v.squeeze(0), sigma.squeeze(0).squeeze(-1).squeeze(-1)
+    return u, v, sigma
 
 def h_func(M, Theta, lmbda, buffer):
     # buffer = M + lambda * Theta
-    buffer.copy_(M).add_(Theta, alpha=lmbda)
-    # 计算 msign
+    buffer.copy_(M)
+    if isinstance(lmbda, torch.Tensor) and lmbda.ndim > 0:
+        # Batched: lmbda is (b,), broadcast to (b, 1, 1) for per-head scaling
+        buffer.add_(Theta * lmbda.view(-1, 1, 1))
+    else:
+        buffer.add_(Theta, alpha=lmbda)
+    # msign
     sign_matrix = zeropower_via_PolarExpress(buffer, steps=5)
-    # 计算内积 (element-wise 乘法求和，等价于 tr(Theta^T @ sign_matrix))
-    return torch.sum(Theta * sign_matrix)
+    # Per-head inner product for 3D (returns (b,)), scalar for 2D
+    return (Theta * sign_matrix).sum(dim=(-2, -1))
 
 
 def find_bisection_bounds(func, M, Theta, buffer, start=0.0, init_step=1e-3, max_iters=4):
+    if Theta.ndim == 3:
+        return _find_bisection_bounds_batched(func, M, Theta, buffer, start, init_step, max_iters)
+
+    # --- 2D path (unchanged) ---
     h_start = func(M, Theta, start, buffer).item()
     if h_start == 0.0:
         return start, start
-    
+
     direction = -1.0 if h_start > 0 else 1.0
     step = init_step
     lambda_prev = start
     h_prev = h_start
-    
+
     for _ in range(max_iters):
         lambda_curr = start + direction * step
         h_curr = func(M, Theta, lambda_curr, buffer).item()
-        
+
         if h_curr == 0.0:
             return lambda_curr, lambda_curr
-            
+
         if (h_prev < 0 and h_curr > 0) or (h_prev > 0 and h_curr < 0):
             return min(lambda_prev, lambda_curr), max(lambda_prev, lambda_curr)
-                
+
         step *= 2.0
         lambda_prev = lambda_curr
         h_prev = h_curr
-        
+
     raise RuntimeError("Failed to bracket the root.")
 
+
+def _find_bisection_bounds_batched(func, M, Theta, buffer, start=0.0, init_step=1e-3, max_iters=4):
+    """Vectorized per-head bisection bracketing for 3D tensors."""
+    b = Theta.shape[0]
+    device = Theta.device
+
+    lmbda_start = torch.full((b,), start, device=device, dtype=torch.float32)
+    h_start = func(M, Theta, lmbda_start, buffer)  # (b,)
+
+    direction = torch.where(h_start > 0, -1.0, 1.0)
+    step = torch.full((b,), init_step, device=device, dtype=torch.float32)
+    lambda_prev = lmbda_start.clone()
+    h_prev = h_start.clone()
+
+    found = h_start == 0.0
+    lower = lmbda_start.clone()
+    upper = lmbda_start.clone()
+
+    for _ in range(max_iters):
+        lambda_curr = start + direction * step
+        h_curr = func(M, Theta, lambda_curr, buffer)  # (b,)
+
+        # Exact zeros
+        exact_zero = (h_curr == 0.0) & ~found
+        lower[exact_zero] = lambda_curr[exact_zero]
+        upper[exact_zero] = lambda_curr[exact_zero]
+        found = found | exact_zero
+
+        # Sign change
+        sign_changed = (((h_prev < 0) & (h_curr > 0)) | ((h_prev > 0) & (h_curr < 0))) & ~found
+        lower[sign_changed] = torch.min(lambda_prev, lambda_curr)[sign_changed]
+        upper[sign_changed] = torch.max(lambda_prev, lambda_curr)[sign_changed]
+        found = found | sign_changed
+
+        if found.all():
+            return lower, upper
+
+        step = step * 2.0
+        lambda_prev = torch.where(found, lambda_prev, lambda_curr)
+        h_prev = torch.where(found, h_prev, h_curr)
+
+    if not found.all():
+        raise RuntimeError(f"Failed to bracket the root for {(~found).sum().item()} out of {b} heads.")
+
+    return lower, upper
+
 def solve_bisection(func, M, Theta, lower, upper, buffer, tol=2e-4, max_iters=8):
+    if Theta.ndim == 3:
+        return _solve_bisection_batched(func, M, Theta, lower, upper, buffer, tol, max_iters)
+
+    # --- 2D path (unchanged) ---
     for i in range(max_iters):
         mid = (lower + upper) / 2.0
         h_mid = func(M, Theta, mid, buffer).item()
-        
+
         if abs(h_mid) < tol:
             return mid, h_mid
-            
+
         if h_mid > 0:
             upper = mid
         else:
             lower = mid
-    # print(f"Warning: Bisection method did not converge within {max_iters} iterations. Final h_mid={h_mid:.6f}")
-            
+
+    return (lower + upper) / 2.0, h_mid
+
+
+def _solve_bisection_batched(func, M, Theta, lower, upper, buffer, tol=2e-4, max_iters=8):
+    """Vectorized per-head bisection for 3D tensors."""
+    h_mid = None
+    for _ in range(max_iters):
+        mid = (lower + upper) / 2.0
+        h_mid = func(M, Theta, mid, buffer)  # (b,)
+
+        if (h_mid.abs() < tol).all():
+            return mid, h_mid
+
+        upper = torch.where(h_mid > 0, mid, upper)
+        lower = torch.where(h_mid <= 0, mid, lower)
+
     return (lower + upper) / 2.0, h_mid
 
 
@@ -190,7 +303,17 @@ class SSO(torch.optim.Optimizer):
                     state['step'] = 0
                     state['similarity'] = torch.tensor(0.0) # for monitoring cosine similarity between Theta and update
                     state['h_func'] = torch.tensor(0.0)
-                
+                    if c_type == 'spec':
+                        if param_data.ndim == 3:
+                            b_dim, m_dim, _ = param_data.shape
+                            u_init = torch.randn(b_dim, m_dim, 1, device=param_data.device, dtype=param_data.dtype)
+                            u_init = u_init / (u_init.norm(dim=1, keepdim=True) + 1e-8)
+                        else:
+                            m_dim, _ = param_data.shape
+                            u_init = torch.randn(m_dim, 1, device=param_data.device, dtype=param_data.dtype)
+                            u_init = u_init / (u_init.norm() + 1e-8)
+                        state['u'] = u_init
+
                 buf = state['momentum_buffer']
                 buf.lerp_(grad, 1 - momentum) # M_t = beta * M_{t-1} + (1-beta) * G_t
                 
@@ -211,27 +334,37 @@ class SSO(torch.optim.Optimizer):
                 buffer = torch.empty_like(buf)
                 lower, high = find_bisection_bounds(h_func, buf, Theta, buffer, start=0.0, init_step=1e-1, max_iters=5)
                 lamda_star, value = solve_bisection(h_func, buf, Theta, lower, high, buffer, tol=tol, max_iters=max_iter)
-                state['h_func'] = value # for monitoring
+                state['h_func'] = value.abs().max() if isinstance(value, torch.Tensor) and value.ndim > 0 else value
                 
                 # --- 5. Final Update ---
                 # Phi = msign(M_tilde + lambda* Theta)
-                update = zeropower_via_PolarExpress(buf + lamda_star * Theta, steps=10)
-                state['similarity'] = torch.sum(Theta * update) / (Theta.norm() * update.norm() + 1e-8) # cosine similarity for monitoring
+                if isinstance(lamda_star, torch.Tensor) and lamda_star.ndim > 0:
+                    update = zeropower_via_PolarExpress(buf + lamda_star.view(-1, 1, 1) * Theta, steps=10)
+                else:
+                    update = zeropower_via_PolarExpress(buf + lamda_star * Theta, steps=10)
+                # Cosine similarity for monitoring
+                if update.ndim == 3:
+                    num = (Theta * update).sum(dim=(-2, -1))
+                    den = Theta.norm(dim=(-2, -1)) * update.norm(dim=(-2, -1)) + 1e-8
+                    state['similarity'] = (num / den).mean()
+                else:
+                    state['similarity'] = torch.sum(Theta * update) / (Theta.norm() * update.norm() + 1e-8)
                 del Theta, buffer # free memory
                 if c_type == 'frob':
-                    frob_norm = update.norm(p='fro', dim=None, keepdim=True)
+                    frob_norm = update.norm(p='fro', dim=(-2, -1), keepdim=True)
                     update.div_(frob_norm + 1e-8)
                 # Update Rule: W_{t+1} = W_t - eta * R * Phi
                 if group['weight_decay'] > 0:
                     param_data.mul_(1 - lr * group['weight_decay'])
                 param_data.add_(update, alpha=-lr * R)
 
-                # retraction to the constraint 
+                # retraction to the constraint
                 if 'spec' in c_type:
-                    current_val, _, _ = power_iteration(param_data, state['u'], steps=5)
+                    u_ret, v_ret, current_val = power_iteration_warm_start(param_data, state['u'], steps=5)
+                    state['u'] = u_ret  # cache for next step's warm start
                 else:
-                    current_val = param_data.norm(p='fro', dim=None, keepdim=True)
-                
+                    current_val = param_data.norm(p='fro', dim=(-2, -1), keepdim=True)
+
                 scale_factor = R / (current_val + 1e-8)
                 param_data.mul_(scale_factor)
 
