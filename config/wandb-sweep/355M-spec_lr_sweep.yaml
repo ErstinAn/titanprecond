@@ -13,19 +13,19 @@ command:
   - -m
   - torch.distributed.run
   - --standalone
-  - --nproc_per_node=4 # 
+  - --nproc_per_node=8 # 
   - ${program}
   - 'dataset=openwebtext'
   - 'model=gpt2_medium'
   - 'train.train_steps=8500' 
-  - 'train.batch_size=32' 
-  - 'train.gradient_accumulation_steps=8' 
+  - 'train.batch_size=64' 
+  - 'train.gradient_accumulation_steps=2' # Effective batch size = 8 * 64 * 2 = 1024
   - 'train.val_iters=850'      # Validate every 2400 steps (10 validations over 24000 steps)
   - 'train.test_batch_size=128'  # Match training batch_size for memory consistency
   - 'train.wandb_project="355M|QWEN|Token8.9B|bf16"' 
-  - 'dataset.dataset_path="/mnt/disks/local/ka56_workspace/data"'  # should be "/home/jasonjx/data"
+  - 'dataset.dataset_path="/datasets/jasonjx/data"'  # should be "/datasets/jasonjx/data" "/home/user/data"
   - 'train.verbose=False'
-  - 'train.monitor_enabled=True' #should be true
+  - 'train.monitor_enabled=False' #should be true
   - 'train.DDP=True'
   - 'train.use_bf16=True'
   - 'train.monitor_interval=850' # Monitor every 2400 steps (aligned with validation)
@@ -46,11 +46,13 @@ parameters:
   optimizer:
     values: ['RSSGD']
   optimizer.learning_rate:
-    values: [0.007, 0.01, 0.03, 0.05]
+    values: [1e-2, 7e-3, 3e-2]
+  optimizer.qkv_split:
+    values: [False, True]
   optimizer.constraint_type:
     values: ['spec']
   optimizer.radius_scale:
-    values: [2.0]
+    values: [1.8, 2.0, 2.2]
   model.QK_norm:
     values: [True]
   model.n_kv_head:
@@ -58,5 +60,5 @@ parameters:
   train.global_clip_value:
     values: [0.0]
 
-name: RSSGD:spec_radius:1.0_LRsweep
+name: RSSGD:spec|qkvsplit|radius_sweep
 project: 355M|QWEN|Token8.9B|bs1024|bf16

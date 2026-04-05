@@ -13,16 +13,16 @@ command:
   - -m
   - torch.distributed.run
   - --standalone
-  - --nproc_per_node=4 # 
+  - --nproc_per_node=8 # 
   - ${program}
   - 'dataset=openwebtext'
   - 'model=gpt2_medium'
   - 'train.train_steps=8500' 
-  - 'train.batch_size=32' 
-  - 'train.gradient_accumulation_steps=8' # Effective batch size = 8 * 32 * 4 = 1024
+  - 'train.batch_size=64' 
+  - 'train.gradient_accumulation_steps=2' # Effective batch size = 8 * 64 * 2 = 1024
   - 'train.val_iters=850'      # Validate every 2400 steps (10 validations over 24000 steps)
   - 'train.test_batch_size=128'  # Match training batch_size for memory consistency
-  - 'dataset.dataset_path="/datasets/jasonjx/data"'  # should be "/datasets/jasonjx/data" "/mnt/disks/local/ka56_workspace/data"
+  - 'dataset.dataset_path="/datasets/jasonjx/data"'  # should be "/datasets/jasonjx/data" "/home/user/data"
   - 'train.verbose=False'
   - 'train.monitor_enabled=False' #should be true
   - 'train.DDP=True'
@@ -46,13 +46,13 @@ parameters:
   optimizer:
     values: ['RSSGD']
   optimizer.constraint_type:
-    values: ['spec']
+    values: ['frob']
   optimizer.learning_rate:
     values: [1e-2]
   model.activation:
     values: ['gatednorm-swiglu']
   model.softcap:
-    values: [15.0, 20.0, 30.0, 50.0]
+    values: [20.0]
   optimizer.qkv_split:
     values: [False]
   optimizer.weight_decay:
@@ -64,12 +64,12 @@ parameters:
   model.QK_norm: 
     values: [True]
   train.warmup_steps:
-    values: [0]
+    values: [850]
   model.embed_norm: 
     values: [True]
   model.AttentionNorm:
     values: [True]
   optimizer.radius_scale:
-    values: [1.2]
-name: RSSGD:spec_QKnorm:softcap_sweep
+    values: [1.0, 1.2, 1.4, 1.6, 1.8, 2.0]
+name: RSSGD:frob_QKnorm:radius_sweep
 project: 355M|QWEN|noNorm|Token8.9B|bs1024|bf16
