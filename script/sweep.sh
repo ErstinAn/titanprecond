@@ -17,7 +17,7 @@ export dataset_path="/mnt/disks/local/ka56_workspace/data" # should be "/home/ja
 export dataset="openwebtext"
 export model="gpt2_small"
 export sweep_config="/home/user/Manifold_Muon/config/wandb-sweep/120M_spec_sweep.yaml"
-export sweep_count=12
+export sweep_count=6
 
 # Count number of GPUs
 gpu_count=$(echo $cuda_devices | tr ',' '\n' | wc -l)

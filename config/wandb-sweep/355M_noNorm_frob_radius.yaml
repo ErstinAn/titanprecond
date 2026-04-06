@@ -70,6 +70,6 @@ parameters:
   model.AttentionNorm:
     values: [True]
   optimizer.radius_scale:
-    values: [1.0, 1.2, 1.4, 1.6, 1.8, 2.0]
-name: RSSGD:frob_QKnorm:radius_sweep
+    values: [0.8, 0.9, 1.0, 1.1, 1.2]
+name: RSSGD:frob_QKnorm:radius(0.8-1.2)_sweep
 project: 355M|QWEN|noNorm|Token8.9B|bs1024|bf16
