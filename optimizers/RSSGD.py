@@ -165,7 +165,7 @@ class RSSGD(torch.optim.Optimizer):
                     if 'spec' in ctype:
                         state['similarity_u'] = torch.tensor(0.0)
                         state['similarity_v'] = torch.tensor(0.0)
-                        state['angle_rotation_bound'] = torch.tensor(0.0)
+                        # state['angle_rotation_bound'] = torch.tensor(0.0)
                     if self.log_update:
                         state['update'] = torch.zeros_like(p.grad)
                     if 'spec' in ctype:
@@ -284,11 +284,11 @@ class RSSGD(torch.optim.Optimizer):
                     state['similarity_u'].sqrt_()
                     state['similarity_v'] = 1 - (torch.sum(state['v'] * v_ret) / (state['v'].norm() * v_ret.norm())) ** 2
                     state['similarity_v'].sqrt_()
-                    sigma_2 = power_iteration_random_init(weight_view - R * u_ret @ v_ret.transpose(-2, -1), steps=20)
-                    if R - sigma_2 > 1e-8:
-                        state['angle_rotation_bound'] = (lr * update_ratio * R) / (R - sigma_2)
-                    else:
-                        state['angle_rotation_bound'] = torch.tensor(0.0)
+                    # sigma_2 = power_iteration_random_init(weight_view - R * u_ret @ v_ret.transpose(-2, -1), steps=20)
+                    # if R - sigma_2 > 1e-8:
+                    #     state['angle_rotation_bound'] = (lr * update_ratio * R) / (R - sigma_2)
+                    # else:
+                    #     state['angle_rotation_bound'] = torch.tensor(0.0)
                     state['u'] = u_ret
                     state['v'] = v_ret
                     state['sigma'] = sigma_ret
