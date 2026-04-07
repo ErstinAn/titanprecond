@@ -332,7 +332,7 @@ class SSO(torch.optim.Optimizer):
                 
                 # --- 4. Subproblem Solver (Root Finding) ---
                 buffer = torch.empty_like(buf)
-                lower, high = find_bisection_bounds(h_func, buf, Theta, buffer, start=0.0, init_step=1e-1, max_iters=5)
+                lower, high = find_bisection_bounds(h_func, buf, Theta, buffer, start=0.0, init_step=1e-1, max_iters=8)
                 lamda_star, value = solve_bisection(h_func, buf, Theta, lower, high, buffer, tol=tol, max_iters=max_iter)
                 state['h_func'] = value.abs().max() if isinstance(value, torch.Tensor) and value.ndim > 0 else value
                 

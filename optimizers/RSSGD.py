@@ -279,7 +279,8 @@ class RSSGD(torch.optim.Optimizer):
                 # === 6. Retraction ===
                 if 'spec' in ctype:
                     u_ret, v_ret, sigma_ret = power_iteration_warm_start(weight_view, state['u'], steps=5)
-                    weight_view.add_((R - sigma_ret) * (u_ret @ v_ret.transpose(-2, -1)))
+                    scale_factor = R / (sigma_ret + 1e-8)
+                    weight_view.mul_(scale_factor)
                     state['similarity_u'] = 1 - (torch.sum(state['u'] * u_ret) / (state['u'].norm() * u_ret.norm())) ** 2
                     state['similarity_u'].sqrt_()
                     state['similarity_v'] = 1 - (torch.sum(state['v'] * v_ret) / (state['v'].norm() * v_ret.norm())) ** 2
