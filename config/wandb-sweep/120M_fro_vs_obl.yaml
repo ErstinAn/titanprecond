@@ -40,12 +40,12 @@ metric:
 parameters:
   optimizer:
     values: ['RSSGD']
-  optimizer.learning_rate:
-    values: [1e-3, 3e-3, 5e-3, 1e-2, 3e-2]
   optimizer.qkv_split:
     values: [False]
   optimizer.constraint_type:
     values: ['frob', 'oobl', 'iobl']
+  optimizer.learning_rate:
+    values: [1e-3, 3e-3, 5e-3, 1e-2, 3e-2]
   model.QK_norm: 
     values: [True]
   optimizer.weight_decay:
@@ -57,5 +57,5 @@ parameters:
   train.min_lr_ratio:
     values: [0.02]
 
-name: fro_vs_obl_sweep
+name: frob_vs_obl_sweep
 project: 123M|QWEN|Token3.77B|bs1024|blocksize1024|bf16

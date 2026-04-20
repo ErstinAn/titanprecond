@@ -333,7 +333,8 @@ class GPT(nn.Module):
 
             elif constraint_type == 'frob':
                 # Retract to Frobenius norm = R = c * sqrt(d_out)
-                R = c * math.sqrt(d_out) * min(math.sqrt(d_out / d_in), 1.0)
+                # R = c * math.sqrt(d_out) * min(math.sqrt(d_out / d_in), 1.0)
+                R = c * math.sqrt(d_out)
                 if is_reshaped:
                     fro_norm = weight_view.norm(p='fro', dim=(-2, -1), keepdim=True)
                 else:
