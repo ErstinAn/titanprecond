@@ -101,11 +101,14 @@ class RSSGD(torch.optim.Optimizer):
             elif ctype == 'spec':
                 R = c * math.sqrt(d_out / d_in)
             elif ctype == 'frob':
-                R = c * math.sqrt(d_out) * min(math.sqrt(d_out / d_in), 1.0)
+                # R = c * math.sqrt(d_out) * min(math.sqrt(d_out / d_in), 1.0)
+                R = c * math.sqrt(d_out)
             elif ctype == 'oobl':
-                R = c * min(math.sqrt(d_out / d_in), 1.0)
+                # R = c * min(math.sqrt(d_out / d_in), 1.0)
+                R = c
             elif ctype == 'iobl':
-                R = c * math.sqrt(d_out / d_in) * min(math.sqrt(d_out / d_in), 1.0)
+                # R = c * math.sqrt(d_out / d_in) * min(math.sqrt(d_out / d_in), 1.0)
+                R = c * math.sqrt(d_out / d_in)
             else:
                 raise ValueError(f"Invalid constraint_type: {ctype}")
 
@@ -252,11 +255,13 @@ class RSSGD(torch.optim.Optimizer):
 
                 elif ctype == 'oobl':
                     row_norms_update = update_direction.norm(p=2, dim=-1, keepdim=True)
-                    update_direction.div_(row_norms_update + 1e-8)
+                    max_row_norm = row_norms_update.max(dim=-2, keepdim=True)[0]
+                    update_direction.div_(max_row_norm + 1e-8)
 
                 elif ctype == 'iobl':
                     col_norms_update = update_direction.norm(p=2, dim=-2, keepdim=True)
-                    update_direction.div_(col_norms_update + 1e-8)
+                    max_col_norm = col_norms_update.max(dim=-1, keepdim=True)[0]
+                    update_direction.div_(max_col_norm + 1e-8)
                 else:
                     raise ValueError(f"Invalid constraint_type: {ctype}. Expected 'spec', 'kaiyue_spec', 'frob', 'kaiyue_frob', 'oobl', or 'iobl'.")
                 # === 5. Update ===
