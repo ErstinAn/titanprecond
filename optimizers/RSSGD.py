@@ -102,7 +102,8 @@ class RSSGD(torch.optim.Optimizer):
                 R = c * math.sqrt(d_out / d_in)
             elif ctype == 'frob':
                 # R = c * math.sqrt(d_out) * min(math.sqrt(d_out / d_in), 1.0)
-                R = c * math.sqrt(d_out)
+                # R = c * math.sqrt(d_out)
+                R = c * math.sqrt(d_out / d_in) 
             elif ctype == 'oobl':
                 # R = c * min(math.sqrt(d_out / d_in), 1.0)
                 R = c
