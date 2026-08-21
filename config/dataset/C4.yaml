@@ -1,4 +1,0 @@
-dataset_name: 'C4'
-dataset_path: "/mnt/disks/local/ka56_workspace/data"
-block_size: ${model.block_size}
-vocab_size: 50304

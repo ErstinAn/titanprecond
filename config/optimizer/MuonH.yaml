@@ -1,8 +1,0 @@
-optimizer_name: "MuonH"
-learning_rate: 0.01
-constraint_type: kaiyue_frob # "spec" or "frob" or "oobl" or "iobl" or "kaiyue_frob"
-weight_decay: 0.0
-beta1: 0.9
-radius_scale: 1.0
-use_retraction: true
-qkv_split: false

@@ -1,0 +1,16 @@
+TitanPrecond
+Copyright (c) 2026 ErstinAn
+
+This product includes matrix-orthogonalization routines whose iteration
+coefficients are adapted from prior open-source work:
+
+- Newton-Schulz quintic coefficients (titanprecond/common/msign.py, _NS_COEFFS)
+  are from Muon (Keller Jordan et al.),
+  https://kellerjordan.github.io/posts/muon/ (MIT).
+
+- PolarExpress per-iteration coefficient schedule
+  (titanprecond/common/msign.py, _POLAR_RAW_COEFFS) is adapted from the
+  PolarExpress / Muon-speedrun line of work (community contributions by
+  @jxbz, @leloykun, @YouJiacheng, and others).
+
+See the source comments for the exact provenance of each constant.

@@ -1,130 +1,186 @@
-# Manifold_Muon
+# TitanPrecond
 
-Training LLMs with manifold-based optimization algorithms (Stiefel manifold, spectral methods).
+Matrix / preconditioned optimizers of the Muon family, plus a
+[torchtitan](https://github.com/pytorch/torchtitan) integration for LLM
+pretraining research.
 
-## Quick Start
+This repository was formerly named `Manifold_Muon`. The current `main` branch is
+a full refactor; the pre-refactor implementation remains available on the
+`legacy/manifold-muon` branch and at the `pre-titanprecond-refactor` tag.
 
-### Environment Setup
+The core library depends only on `torch` and `einops`. The torchtitan
+integration is an optional extra and lives out-of-tree: it subclasses
+torchtitan's `OptimizersContainer` and plugs in through torchtitan's `--module`
+hook, so **no torchtitan source is forked or patched**.
+
+## What is in here
+
+### `ManifoldOptimizer` -- one optimizer, three axes
+
+Rather than one class per published method, the matrix optimizer is factored
+into independent axes that can be combined freely:
+
+| Axis | Config key | Values |
+| --- | --- | --- |
+| Constraint (manifold) | `constraint_type` | `frob` (Frobenius ball), `spec` (spectral ball) |
+| Tangent projection | `method` | `muonh` (none), `macro` (linear), `sso` (bisection solve) |
+| Orthogonalization | msign backend | `newton_schulz`, `polar_express` |
+| Update alignment | `update_alignment` | `null`, `adam_rms`, `ngd_rms` |
+
+The named methods are just points in that space:
+
+- **MuonH** -- Muon update with a manifold retraction, no tangent projection.
+- **MACRO** -- Riemannian spectral/Frobenius SGD; linear tangent projection, EMA momentum.
+- **SSO** (Spectral Sphere Optimizer) -- bisection tangent solve, EMA momentum.
+
+`update_alignment` is not transferable across settings: `adam_rms` steps are
+substantially larger than `null` at the same learning rate, so a learning rate
+tuned under one setting will not carry over to the other.
+
+### Other optimizers
+
+- `NormalizedSGD` -- normalized SGD, selectable as the vector-parameter optimizer
+  with `vector.method: nsgd`.
+- Plain `torch.optim.Muon` -- what `muon.yaml` runs on the matrix weights, with no
+  manifold constraint. The unconstrained baseline the manifold methods compare to.
+
+### Parameter split
+
+The container splits trainable parameters into two groups and gives each its own
+optimizer:
+
+- **matrix** (2-D transformer weights) -> `ManifoldOptimizer`, or plain
+  `torch.optim.Muon` under `muon.yaml`
+- **vector** (embeddings, `lm_head`, norms, all 1-D) -> AdamW or `NormalizedSGD`
+
+The vector learning rate is always tied to the matrix one, so a single knob moves
+both.
+
+### bf16 master weights
+
+Pass `--training.dtype bfloat16 --optimizer.kahan true` to train with bf16 master
+weights. `kahan` enables Kahan-compensated accumulation, which carries the part of
+each update too small to change the weight's mantissa into the next step instead of
+discarding it. Without it, once the learning-rate schedule decays below roughly
+half an ulp of a weight's own magnitude (2^-9 to 2^-8 in bf16), those weights stop
+moving entirely. It is a no-op in fp32.
+
+Note that `muon.yaml` sets `nesterov: false`, which combined with bf16 parameters
+triggers an aliasing bug in upstream `torch.optim.Muon`: its Newton-Schulz helper
+normalizes its input in place, and on the `nesterov=False` path that input *is* the
+momentum buffer, so the EMA is destroyed every step. The container patches this
+whenever it builds a `torch.optim.Muon` and logs a warning when it does.
+
+## Install
+
+From GitHub:
 
 ```bash
-# On HPC system
-module load python/miniforge3_pytorch/2.7.0
-python -m pip install --user -r requirements.txt
+pip install "titanprecond[titan] @ git+https://github.com/ErstinAn/titanprecond.git"
 ```
 
-### Training Methods
-
-#### Method 1: Using Wrapper Scripts (Recommended)
-
-**Single Training Job:**
-```bash
-cd script
-./submit_train_slurm.sh <model> <dataset> <optimizer> <wandb_project> [dataset_path]
-
-# Example:
-./submit_train_slurm.sh gpt2 openwebtext landing_muon my-project /u/kan1/datasets/openwebtext
-```
-
-**WandB Sweep:**
-## !!!PLEASE NOTICE: need to CHANGE the 'dataset.dataset_path="/projects/bfgo/data"' in the sweep yaml file
-```bash
-cd script
-./submit_sweep_slurm.sh <sweep_config_path> <sweep_times>
-
-# Example:
-./submit_sweep_slurm.sh /u/kan1/Manifold_Muon/config/wandb-sweep/sweep-landingmuon_SkipQKretraction_grad.yaml 5
-```
-
-#### Method 2: Direct SLURM Submission
-
-**Single Training:**
-```bash
-cd slurm-files
-sbatch --export=MODEL=gpt2,DATASET=openwebtext,OPTIMIZER=landing_muon,WANDB_PROJECT=debug train_model.slurm
-```
-
-**WandB Sweep:**
-```bash
-cd slurm-files
-sbatch --export=SWEEP_CONFIG=/path/to/sweep.yaml,SWEEP_TIMES=5 sweep_model.slurm
-```
-
-#### Method 3: Direct Execution (for debugging)
+From a checkout:
 
 ```bash
-python -m torch.distributed.run \
-    --standalone \
-    --nproc_per_node=4 \
-    main.py \
-    dataset=openwebtext \
-    model=gpt2 \
-    optimizer=landing_muon \
-    train.wandb_project=debug
+pip install -e ".[titan]"
 ```
 
-## Configuration
-
-Training uses Hydra for configuration management. Override any parameter:
+## Quickstart
 
 ```bash
-# Example: Custom learning rate and retraction method
-./submit_train_slurm.sh gpt2 openwebtext landing_muon debug
-# Then edit slurm-files/train_model.slurm to add:
-# optimizer.learning_rate=0.005 \
-# optimizer.retraction=msign \
-# model.init=stiefel
+# 1. Fetch the tokenizer assets the configs expect (not committed).
+bash scripts/download_assets.sh          # Qwen/Qwen3-0.6B by default
+
+# 2. Train. Uses every visible GPU by default.
+python scripts/train.py qwen3_240m_macro
+python scripts/train.py qwen3_240m_sso --nproc 8 --training.steps 20
 ```
 
-### Available Options
+The configs look for assets under `<repo>/assets/hf/<model>`. If you installed
+the package rather than working from a checkout, point `TITANPRECOND_HF_ASSETS`
+at the directory holding them:
 
-**Models:** `gpt2`, `nanogpt`, `llama_60m`, `llama_130m`, `llama_350m`, `llama_1b`
-
-**Datasets:** `openwebtext`, `shakespeare_char`
-
-**Optimizers:** `landing_muon`, `muon`, `lagragian_muon`, `manifold_muon`, `admm_muon`
-
-**Key Parameters:**
-- `optimizer.learning_rate`: Learning rate (default: 0.01)
-- `optimizer.retraction`: Retraction method - `msign`, `landing`, or `mclip` (default: msign)
-- `optimizer.skip_qk`: Skip Q/K retraction (default: False)
-- `model.normalize_layer`: Enable RMSNorm layers (default: True)
-- `model.init`: Initialization - `normal`, `stiefel`, or `colnorm` (default: normal)
-- `train.use_bf16`: Enable BF16 mixed precision (default: True)
-- `train.warmup_steps`: LR warmup steps (default: 240)
-
-## Project Structure
-
-```
-├── config/              # Hydra configs (dataset, model, optimizer)
-├── src/
-│   ├── model/          # GPT and LLaMA implementations
-│   └── utils/          # Data loading, monitoring, NaN detection
-├── optimizers/         # Manifold optimizer implementations
-├── slurm-files/        # SLURM submission scripts
-├── script/             # Wrapper scripts for easy job submission
-├── main.py             # Training entry point
-└── logs/               # Training outputs and WandB logs
+```bash
+export TITANPRECOND_HF_ASSETS=/path/to/assets/hf
 ```
 
-## Optimizer Details
+Anything after the config name is forwarded verbatim to torchtitan, so the
+optimizer YAML can be overridden inline:
 
-**Landing Muon** (current focus):
-- Applies Muon update (momentum orthogonalized by Newton-Schulz)
-- Retracts to Stiefel manifold using msign/landing/mclip
-- Automatically handles tall matrix constraint (m ≥ n)
+```bash
+python scripts/train.py qwen3_240m_sso --optimizer.constraint_type spec
+python scripts/train.py qwen3_240m_macro --optimizer.learning_rate 0.02
+python scripts/train.py --list         # show the configs
+python scripts/train.py --dry-run      # print the torchrun command only
+```
 
-**SCALE Optimizer:**
-- Automatically applied to embedding and LM head layers
-- Column normalization with spectral conditioning
+`scripts/train.py` is a wrapper over:
 
-For detailed documentation, see [CLAUDE.md](CLAUDE.md).
+```bash
+torchrun --nproc_per_node=$NGPU -m torchtitan.train \
+  --module titanprecond.torchtitan_integration.config_registry \
+  --config qwen3_240m_macro
+```
 
-## Common Issues
+It picks the process count from the visible GPUs, checks the tokenizer assets are
+present before launching, and filters the per-request HTTP logging that streaming
+c4 otherwise emits by the thousand (pass `--raw` to keep it).
 
-**NaN in training:** Try `model.init=stiefel`, reduce `optimizer.learning_rate`, or increase `train.global_clip_value`.
+### Configs
 
-**Out of memory:** Reduce `train.batch_size` or enable `train.use_bf16=True`.
+`titanprecond.torchtitan_integration.config_registry` provides one builder per
+matrix optimizer, all on the same 240M model and training recipe so that only the
+optimizer differs:
+
+| Config | Matrix optimizer |
+| --- | --- |
+| `qwen3_240m_muon` | stock `torch.optim.Muon`, no manifold constraint |
+| `qwen3_240m_macro` | MACRO |
+| `qwen3_240m_muonh` | MuonH |
+| `qwen3_240m_sso` | SSO |
+
+`qwen3_240m` is a 239M-parameter dense Qwen3 (dim 768, 12 layers, GQA 12/4,
+head_dim 128, hidden 3072) with the stock 151936 Qwen3 vocabulary and tied
+embeddings, using separate `wq`/`wk`/`wv` projections.
+
+Optimizer hyperparameters come from the YAML recipes in
+`titanprecond/torchtitan_integration/configs/` and are overridable on the
+command line, e.g. `--optimizer.constraint_type spec`.
+
+## Using the optimizers standalone
+
+The core has no torchtitan dependency:
+
+```python
+import torch
+from titanprecond.optimizers.manifold_muon import ManifoldOptimizer
+from titanprecond.common import get_msign, power_iteration
+```
+
+## Layout
+
+```
+titanprecond/
+  common/              shared matrix primitives (power iteration, msign backends)
+  optimizers/
+    manifold_muon/     ManifoldOptimizer = manifold x projection x msign
+    normalized_sgd.py
+  torchtitan_integration/
+    container.py       the OptimizersContainer subclass and parameter split
+    config_registry.py model + training configs
+    configs/*.yaml     optimizer hyperparameter recipes
+scripts/
+  train.py             launcher: picks up the visible GPUs, execs torchrun
+  download_assets.sh   fetch the tokenizer from HuggingFace
+```
+
+## Notes
+
+- Requires a PyTorch new enough to provide `torch.optim.Muon`.
+- torchtitan overrides tyro's `list[str]` handling to be comma-separated
+  (`--k v1,v2`, not `--k v1 v2`). This bites when scripting sweeps.
 
 ## License
 
-MIT License
+MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for attribution of the
+Newton-Schulz and PolarExpress coefficient schedules.

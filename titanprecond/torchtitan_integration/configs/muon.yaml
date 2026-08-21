@@ -1,0 +1,24 @@
+# Stock torch.optim.Muon on 2-D matrix weights, AdamW on vector params. No manifold
+# constraint: this is the baseline the manifold methods are compared against.
+#
+# nesterov=false plus bf16 parameters trips an aliasing bug in upstream Muon; the
+# container patches it and logs a warning. See _patch_muon_bf16_aliasing.
+optimizer:
+  method: muon
+  learning_rate: 0.02
+  weight_decay: 0.1
+  momentum: 0.95
+  nesterov: false
+  ns_steps: 5
+  # adjust_lr_fn: match_rms_adamw   # null | original | match_rms_adamw | spectral_unclamped
+
+# Vector params (embeddings, lm_head, norms, all 1-D). learning_rate is tied to
+# optimizer.learning_rate by the container. Muon has no radius_scale, so nsgd falls
+# back to update_scale=1.0 -- the right value, since Muon with adjust_lr_fn=null
+# already lands on lr / sqrt(d_in), the c=1 case of the law nsgd matches.
+vector:
+  method: adamw  # adamw | nsgd
+  # adamw uses both betas; nsgd reuses betas[0] as its momentum (betas[1] unused).
+  betas: [0.9, 0.95]
+  weight_decay: 0.0
+  eps: 1.0e-8

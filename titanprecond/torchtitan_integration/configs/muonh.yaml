@@ -1,0 +1,27 @@
+# MuonH (Muon update + manifold retraction) on matrix weights, AdamW on vector params.
+#
+# constraint_type selects the manifold:
+#   frob  pins ||W||_F      to radius_scale * sqrt(d_out)
+#   spec  pins sigma_max(W) to radius_scale * sqrt(d_out/d_in)
+# Override per run with --optimizer.constraint_type spec.
+optimizer:
+  method: muonh
+  learning_rate: 0.01
+  weight_decay: 0.0
+  beta1: 0.9
+  nesterov: false
+  constraint_type: frob
+  radius_scale: 1.0
+  update_alignment: null   # null | adam_rms | ngd_rms; see macro.yaml
+  qkv_split: false
+  kahan: false             # see macro.yaml; only meaningful under bf16 master weights
+
+# Vector params (embeddings, lm_head, norms, all 1-D). learning_rate is tied to
+# optimizer.learning_rate by the container; nsgd also derives its update scale from
+# radius_scale above.
+vector:
+  method: adamw  # adamw | nsgd
+  # adamw uses both betas; nsgd reuses betas[0] as its momentum (betas[1] unused).
+  betas: [0.9, 0.95]
+  weight_decay: 0.1
+  eps: 1.0e-8

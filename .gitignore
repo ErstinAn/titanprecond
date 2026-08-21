@@ -1,97 +1,26 @@
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
 *.egg-info/
-.installed.cfg
-*.egg
-
-# Virtual Environment
+.eggs/
+.pytest_cache/
+build/
+dist/
+.venv/
 venv/
-ENV/
-env/
-.venv
 
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-.DS_Store
+# Tokenizer / model assets are downloaded, never committed
+# (see scripts/download_assets.sh)
+assets/
 
-# Jupyter
-.ipynb_checkpoints/
-*.ipynb
-
-# Logs and outputs (all training outputs go here)
+# Training / experiment outputs
+outputs/
+wandb/
 *.log
 logs/
-log files/
-*.out
-
-# Data
-data/
-datasets/
-*.pt
-*.pth
-*.ckpt
 checkpoint/
-checkpoints/
 
-# Wandb (both standalone and in logs directory)
-wandb/
-logs/wandb/
-log files/wandb/
-*.wandb
-
-# Hydra (both standalone and in logs directory)
-outputs/
-logs/outputs/
-log files/outputs/
-multirun/
-
-# System
+# Editor / OS
 .DS_Store
-Thumbs.db
-
-# Temporary files
-*.tmp
-temp/
-tmp/
-
-# Model weights
-*.bin
-*.safetensors
-*.h5
-*.pkl
-*.pickle
-
-# Custom
-results/
-experiments/
-scratch/
-
-# Ignore specific optimizer files
-optimizers/muon_of.py
-
-# Claude Code configuration files
-CLAUDE.md
-QUICKSTART.md
-
-# Core dump files
-core
-core.*
+.idea/
+.vscode/
