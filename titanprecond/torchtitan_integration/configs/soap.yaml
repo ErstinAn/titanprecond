@@ -5,7 +5,7 @@ optimizer:
 
 accumulator:
   method: shampoo_ema
-  beta2: 0.995
+  beta2: 0.99
   stat_dtype: torch.float32
 
 rotation:
