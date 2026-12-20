@@ -1,161 +1,112 @@
 # TitanPrecond
 
-TitanPrecond provides two PyTorch optimizers for matrix weights.
-`ManifoldOptimizer` constrains the size of each weight matrix.
-`RotationOptimizer` changes the basis in which it computes an update and can
-distribute matrix optimizer state across workers. Both run as standalone
-optimizers or through the [TorchTitan](https://github.com/pytorch/torchtitan)
-training interface.
+[![arXiv](https://img.shields.io/badge/arXiv-2605.04418-b31b1b.svg)](https://arxiv.org/abs/2605.04418)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-## Run a short training job
+Official repository for [**Demystifying Manifold Constraints in LLM Pre-training**](https://arxiv.org/abs/2605.04418) and unified matrix-preconditioned optimizers for [TorchTitan](https://github.com/pytorch/torchtitan).
 
-Use a checkout of this repository with Python 3.10 or later and a PyTorch
-build that provides `torch.optim.Muon`. The integration tests use PyTorch
-`2.15.0.dev20260830+cu130`. The `titan` extra installs OmegaConf, Weights &
-Biases, and TorchTitan at commit
-`737594746fda65a6d94dc9482ef07863a80c8588`. TorchTitan loads the recipes
-through its `--module` option. Its source tree stays separate.
+- **Authors:** Kang An<sup>1</sup>, Jiaxiang Li<sup>2</sup>, Donald Goldfarb<sup>3</sup>, Shiqian Ma<sup>4</sup>
+- **Institutions:** <sup>1</sup>Rice University, <sup>2</sup>Virginia Tech, <sup>3</sup>Columbia University, <sup>4</sup>Johns Hopkins University
+- **Paper:** [arXiv:2605.04418](https://arxiv.org/abs/2605.04418) · [PDF](https://arxiv.org/pdf/2605.04418)
+
+---
+
+## Overview
+
+TitanPrecond provides two families of PyTorch matrix optimizers together with an out-of-tree TorchTitan integration (loaded via `--module`, with no TorchTitan fork or patches required):
+
+- **Manifold Muon family (`ManifoldOptimizer`)**: Riemannian manifold-constrained matrix optimizers (**MACRO**, **MuonH**, **SSO**) over Frobenius (`frob`) and spectral (`spec`) balls, plus stock `torch.optim.Muon`, `NormalizedSGD`, and bf16 Kahan-compensated updates.
+- **Rotation Preconditioned family (`RotationOptimizer`)**: Basis-rotated matrix optimizers (**SOAP**, **SOAPBATH**, **ARO**) supporting `adam`, `lion`, and `signsgd` inner updates, paired with optional whole-parameter **ZeRO-1** state sharding across data-parallel workers.
+- **Lightweight core**: Standalone optimizers and the distributor depend only on `torch` and `einops`.
+
+## Installation
+
+Requires Python `>= 3.10` and a PyTorch build with `torch.optim.Muon` (tested with PyTorch `2.15.0.dev20260830+cu130`).
 
 ```bash
-python -m pip install -e ".[titan]"
+# Core library only (torch + einops)
+pip install -e .
+
+# Full installation with TorchTitan integration (pinned to commit 73759474)
+pip install -e ".[titan]"
+```
+
+Download the shared `Qwen3-0.6B` tokenizer used by the C4 training configs:
+
+```bash
 bash scripts/download_assets.sh
+```
+
+To reuse a local tokenizer directory instead of `<repo>/assets/hf`, export `TITANPRECOND_HF_ASSETS=/path/to/assets/hf`.
+
+## Quickstart
+
+`scripts/train.py` launches TorchTitan on all visible GPUs by default (override with `--nproc`). Any extra flags are forwarded directly to TorchTitan.
+
+```bash
+# List all curated configs or preview the torchrun command
 python scripts/train.py --list
 python scripts/train.py llama3_192m_soap --dry-run --nproc 1
-python scripts/train.py llama3_192m_soap --nproc 1 --optimizer.rotation_frequency 2
-python scripts/train.py qwen3_240m_macro --nproc 1
-```
 
-Both models stream the Colossal Clean Crawled Corpus (C4) from
-`allenai/c4` and use the Qwen3-0.6B tokenizer. The download script places
-the tokenizer in `assets/hf/Qwen3-0.6B/`. To reuse local files, set
-`TITANPRECOND_HF_ASSETS` to the parent directory of `Qwen3-0.6B/`.
-The launcher uses every visible graphics processing unit (GPU) by default.
-Use `--nproc` to select a process count and `--raw` to retain request logs.
-
-## Choose a matrix optimizer and model
-
-Each run uses 12 layers, a model width of 768, 12 attention heads, four
-key-value heads, and 151,936 vocabulary entries. Llama 3 uses a head width
-of 64 and a feed-forward width of 2,048 for 192,203,520 parameters. Qwen3
-uses widths of 128 and 3,072 for 239,392,512 parameters. Both models use
-separate query, key, and value projections, so each has 84 hidden-layer
-matrix weights.
-
-<table rules="rows">
-<thead><tr><th>Matrix update</th><th>Llama 3 192M</th><th>Qwen3 240M</th></tr></thead>
-<tbody>
-<tr><td>PyTorch Muon</td><td><code>llama3_192m_muon</code></td><td><code>qwen3_240m_muon</code></td></tr>
-<tr><td>Muon with manifold retraction (<code>muonh</code>)</td><td><code>llama3_192m_muonh</code></td><td><code>qwen3_240m_muonh</code></td></tr>
-<tr><td>Linear tangent projection (<code>macro</code>)</td><td><code>llama3_192m_macro</code></td><td><code>qwen3_240m_macro</code></td></tr>
-<tr><td>Tangent projection by bisection (<code>sso</code>)</td><td><code>llama3_192m_sso</code></td><td><code>qwen3_240m_sso</code></td></tr>
-<tr><td>Basis from Shampoo statistics (<code>soap</code>)</td><td><code>llama3_192m_soap</code></td><td>Unavailable</td></tr>
-<tr><td>Basis from matrix statistics and momentum (<code>soapbath</code>)</td><td><code>llama3_192m_soapbath</code></td><td>Unavailable</td></tr>
-<tr><td>Basis from momentum (<code>aro</code>)</td><td><code>llama3_192m_aro</code></td><td>Unavailable</td></tr>
-</tbody>
-</table>
-
-*The 11 C4 configurations share the same training defaults. Pass the name
-in either model column to `scripts/train.py`.*
-
-The defaults run 10 steps with two warmup steps, four sequences per worker,
-and 4,096 tokens per sequence. The rotation recipes refresh the basis every
-100 updates to a matrix. Set `--optimizer.rotation_frequency 2` to exercise
-basis changes in a short run. Each method reads its settings from
-[`configs/<method>.yaml`](titanprecond/torchtitan_integration/configs).
-Options on the command line override the corresponding recipe values.
-Keep `--optimizer.config_path` in the same optimizer family as the named
-configuration so the checkpoint manager matches the optimizer.
-
-## Match the vector optimizer to the matrix update
-
-`TitanPrecondOptimizersContainer` routes two-dimensional hidden weights to
-the matrix optimizer. The vector group contains token embeddings, the output
-head, the final normalization layer, and all one-dimensional parameters.
-The input and output share a single embedding weight, so the container
-updates it once. Frozen parameters stay out of both groups.
-`--optimizer.learning_rate` sets the learning rate for both optimizers.
-
-<table rules="rows">
-<thead><tr><th>Matrix method</th><th>Vector methods</th><th>Matrix state</th></tr></thead>
-<tbody>
-<tr><td><code>muon</code>, <code>muonh</code>, <code>macro</code>, <code>sso</code></td><td><code>adamw</code> (default), <code>nsgd</code></td><td>Replicated</td></tr>
-<tr><td><code>soap</code>, <code>soapbath</code>, <code>aro</code></td><td><code>signsgd</code> (default), <code>adamw</code></td><td>Replicated or assigned by matrix</td></tr>
-</tbody>
-</table>
-
-*Vector compatibility depends on the matrix method. The container rejects
-unsupported pairs before it constructs an optimizer.*
-
-Both families support adaptive moment estimation with decoupled weight
-decay (`adamw`). Normalized stochastic gradient descent (`nsgd`) normalizes
-each embedding row separately and each one-dimensional vector as a whole.
-Sign-based stochastic gradient descent (`signsgd`) uses momentum and a
-default update scale of 0.2.
-
-The inner optimizer acts on gradients in the rotated basis. Choose
-adaptive moment estimation (`adam`), `lion`, or `signsgd` independently
-of the vector method. The `soap` recipe uses `adam` by default. Both
-`soapbath` and `aro`
-default to `signsgd` and require a positive `inner_optimizer.beta1`
-when you select `signsgd` for the inner update. All three recipes store
-statistics and bases in `torch.float32`, including for bfloat16 weights.
-
-```bash
-python scripts/train.py llama3_192m_aro --optimizer.inner_optimizer_method lion \
-  --optimizer.vector_method adamw --optimizer.accumulator_beta2 0.99
-python scripts/train.py qwen3_240m_sso --optimizer.constraint_type spec \
-  --optimizer.solver_iter 25 --optimizer.vector_method nsgd
+# Manifold Muon family (MACRO, MuonH, SSO, stock Muon)
+python scripts/train.py qwen3_240m_macro
+python scripts/train.py qwen3_240m_sso --optimizer.constraint_type spec --optimizer.solver_iter 25
 python scripts/train.py qwen3_240m_macro --training.dtype bfloat16 --optimizer.kahan True
-```
 
-The `muonh`, `macro`, and `sso` recipes use a Frobenius norm constraint by
-default. Use `spec` to estimate the spectral norm by power iteration.
-A zero matrix stays at zero until an update moves it. If the cached
-probe then gives a zero estimate, the optimizer draws a fresh probe.
-The `kahan` option carries rounding residuals and the retraction correction
-into the next update. The stock Muon recipe skips the constraint.
-Its adapter protects the bfloat16 momentum buffer from in-place normalization
-in the PyTorch Newton-Schulz routine when Nesterov momentum is disabled.
+# Rotation Preconditioned family (SOAP, SOAPBATH, ARO)
+python scripts/train.py llama3_192m_soap --optimizer.rotation_frequency 2
+python scripts/train.py llama3_192m_aro --optimizer.inner_optimizer_method lion --optimizer.vector_method adamw
 
-## Distribute rotation state and resume a checkpoint
-
-Zero Redundancy Optimizer stage 1 (ZeRO-1) assigns each complete matrix
-to one worker according to estimated optimizer state size. All workers
-hold full weights and synchronized gradients. Each owner updates its
-matrices, then the workers gather the updated weights. Vector state stays
-replicated. Muon and the manifold methods keep their state on each worker
-because their update paths have no owner assignment or weight exchange.
-
-```bash
+# Rotation optimizer with whole-parameter ZeRO-1 and checkpointing
 python scripts/train.py llama3_192m_soapbath --nproc 4 \
-  --optimizer.distributor_mode zero1 --optimizer.rotation_frequency 2 \
-  --checkpoint.enable --checkpoint.interval 3 --dump_folder outputs/soapbath
+  --optimizer.distributor_mode zero1 \
+  --optimizer.rotation_frequency 2 \
+  --checkpoint.enable --checkpoint.interval 3 \
+  --dump_folder outputs/soapbath
 ```
 
-Use the same output folder, optimizer settings, and scheduler horizon to resume.
-If you plan to extend a run across restarts, pass the final step count through
-`--lr_scheduler.total_steps` on every launch so the cosine schedule stays
-continuous when `--training.steps` increases. ZeRO-1 requires synchronous saves,
-the same worker group, and matching ownership and matrix layouts. Muon and
-manifold runs use the stock TorchTitan checkpoint manager. Spectral runs save
-the random generator state for power iteration. C4 sample order on resume
-follows the upstream data loader.
+## Available Configs
 
-`RotationCheckpointManager` restores basis matrices, strides, moments,
-and per-matrix step counters. Replicated checkpoints require algorithm and
-layout metadata. Both modes reject differences in the current or initial
-learning rate across parameter groups. Loading uses temporary model and
-optimizer buffers so these checks finish before the new weights and
-optimizer state take effect.
+All 11 curated configs stream [C4 (`allenai/c4`)](https://huggingface.co/datasets/allenai/c4) with the `Qwen3-0.6B` tokenizer (12 layers, `dim=768`, 12 attention heads, 4 KV heads, separate `wq`/`wk`/`wv` projections, 84 hidden-layer matrices, tied embeddings):
 
-## Use either optimizer without TorchTitan
+- **Llama 3 192M** (`192,203,520` params; `head_dim=64`, `hidden_dim=2048`)
+- **Qwen3 240M** (`239,392,512` params; `head_dim=128`, `hidden_dim=3072`)
 
-Install the core with `python -m pip install -e .`. Only `torch` and
-`einops` are required. The example updates two independent matrices twice.
-The first starts at a Frobenius norm of two, the target for four rows and
-a radius scale of one. The second uses `adam` in the identity basis at
-step 1. At step 2, `soap` refreshes the basis from the Shampoo statistics
-before it rotates the gradient and computes the update.
+| Optimizer | Description | Llama 3 192M | Qwen3 240M | Recipe |
+| :--- | :--- | :--- | :--- | :--- |
+| **Muon** | Unconstrained `torch.optim.Muon` baseline | `llama3_192m_muon` | `qwen3_240m_muon` | [`muon.yaml`](titanprecond/torchtitan_integration/configs/muon.yaml) |
+| **MuonH** | Muon update with manifold retraction | `llama3_192m_muonh` | `qwen3_240m_muonh` | [`muonh.yaml`](titanprecond/torchtitan_integration/configs/muonh.yaml) |
+| **MACRO** | Linear tangent projection + manifold retraction | `llama3_192m_macro` | `qwen3_240m_macro` | [`macro.yaml`](titanprecond/torchtitan_integration/configs/macro.yaml) |
+| **SSO** | Bisection tangent solve + manifold retraction | `llama3_192m_sso` | `qwen3_240m_sso` | [`sso.yaml`](titanprecond/torchtitan_integration/configs/sso.yaml) |
+| **SOAP** | Basis from Shampoo statistics | `llama3_192m_soap` | N/A | [`soap.yaml`](titanprecond/torchtitan_integration/configs/soap.yaml) |
+| **SOAPBATH** | Basis from KL-Shampoo statistics and momentum | `llama3_192m_soapbath` | N/A | [`soapbath.yaml`](titanprecond/torchtitan_integration/configs/soapbath.yaml) |
+| **ARO** | Basis from momentum orthogonalization | `llama3_192m_aro` | N/A | [`aro.yaml`](titanprecond/torchtitan_integration/configs/aro.yaml) |
+
+Defaults run 10 steps (`warmup_steps=2`, `local_batch_size=4`, `seq_len=4096`). Rotation configs refresh their eigenbases every 100 steps by default; pass `--optimizer.rotation_frequency 2` to exercise basis refreshes in a short run.
+
+### Parameter Split & Optimizer Compatibility
+
+`TitanPrecondOptimizersContainer` routes 2D hidden-layer weights to the matrix optimizer and embeddings, `lm_head`, norms, and 1D parameters to the vector optimizer (deduplicating tied embeddings). `--optimizer.learning_rate` ties both groups together.
+
+| Matrix Family | Allowed `vector.method` | Inner Update (`inner_optimizer.method`) | Matrix State Mode |
+| :--- | :--- | :--- | :--- |
+| `muon`, `muonh`, `macro`, `sso` | `adamw` (default), `nsgd` | N/A | `replicated` only |
+| `soap`, `soapbath`, `aro` | `signsgd` (default), `adamw` | `adam`, `lion`, `signsgd` | `replicated` (default) or `zero1` |
+
+Notes:
+- Unsupported `(matrix, vector)` pairs (e.g., `soap` + `nsgd`) and cross-family `--optimizer.config_path` overrides are rejected before optimizer construction.
+- `soapbath` and `aro` with inner `signsgd` require `inner_optimizer.beta1 > 0`. Rotation statistics and bases stay in `torch.float32` even under bf16 weights.
+- For `muonh`, `macro`, and `sso`, the default constraint is `frob` (pass `--optimizer.constraint_type spec` for spectral norm, and `--training.dtype bfloat16 --optimizer.kahan True` for bf16 master weights). For stock `muon`, the container automatically guards against PyTorch's in-place bf16 Newton-Schulz buffer aliasing when `nesterov=False`.
+
+## Distributed Training (ZeRO-1) & Checkpointing
+
+- **Whole-parameter ZeRO-1 (`--optimizer.distributor_mode zero1`)**: Available for `soap`, `soapbath`, and `aro`. All ranks keep full replicated weights (`data_parallel_shard_degree=1`) and synchronized gradients; each rank owns and updates a balanced subset of whole matrices and exchanges updated weights via `all_gather_into_tensor`. Vector state stays replicated.
+- **Checkpointing & resume**: Rotation configs use `RotationCheckpointManager` to save and validate bases, strides, moments, and per-matrix step counters; ZeRO-1 requires synchronous saves, identical worker topology, and matching ownership/layouts. Manifold/Muon configs use stock TorchTitan checkpointing (spectral runs also serialize their power-iteration RNG state).
+- **Extending a completed run**: Pass the intended final horizon via `--lr_scheduler.total_steps` on both the initial and resumed launches so the cosine schedule stays continuous when `--training.steps` increases.
+
+## Standalone Usage
+
+Both optimizers run without TorchTitan (`pip install -e .`). In the example below, step 1 updates in the identity basis and step 2 refreshes the SOAP basis from Shampoo statistics before rotating the gradient:
 
 ```python
 from types import SimpleNamespace as Config
@@ -190,49 +141,62 @@ for _ in range(2):
     rotation.step()
 ```
 
-For standalone ZeRO-1, import `DistributorConfig` from
-`titanprecond.distributed` and pass `distributor_config=DistributorConfig(mode="zero1")`
-to `RotationOptimizer`. Supply the initialized data parallel group as
-`process_group` and stable parameter names as `parameter_names={v: "layer.weight"}`.
-Synchronize gradients across the group before calling `step()`. The
-distributor checks gradient presence and exchanges the updated parameters.
-Use `distributed_state_dict()` and `load_distributed_state_dict()` on each
-worker to preserve ownership metadata in standalone ZeRO-1 checkpoints.
+To enable standalone ZeRO-1, pass `distributor_config=DistributorConfig(mode="zero1")` (from `titanprecond.distributed`), an explicit `process_group`, and `parameter_names={v: "layer.weight"}` to `RotationOptimizer`, and synchronize gradients across ranks before calling `step()`.
 
-## Find the implementation and run the tests
+## Testing
 
-```text
-titanprecond/
-  common/                   Matrix sign and power iteration
-  distributed/              Ownership, buffers, layout checks and synchronization
-  optimizers/
-    manifold_muon/          Constraints, tangent projections and retractions
-    rotation/               Statistics, bases, inner updates and owner state
-    normalized_sgd.py       Row and vector normalization
-    sign_sgd.py             Sign updates with momentum
-  torchtitan_integration/
-    container.py            Optimizer selection and parameter routing
-    checkpoint.py           Rotation checkpoint manager and state helpers
-    config_registry.py      Model and training configurations
-    configs/                Seven optimizer recipes
-scripts/                    Tokenizer download and training launcher
-tests/                      Unit and distributed regressions
-```
-
-Run these checks from the repository root with the `titan` extra installed.
-The central processing unit (CPU) tests use Gloo and synthetic gradients.
-The two-worker test compares native updates and optimizer state with a
-single-worker reference. The four-worker test compares replicated and
-ZeRO-1 runs across a save at step 3 and a basis refresh at step 4. Each
-distributed test also accepts `--device cuda` on a compatible GPU host.
+Run the full unit and distributed regression suite from the repository root (CPU tests use Gloo and synthetic gradients; pass `--device cuda` on GPU hosts):
 
 ```bash
+# Unit tests (algorithms, configs, validation, checkpointing)
 python -m unittest discover -s tests -v
+
+# 2-rank native replicated equivalence test
 torchrun --standalone --nproc_per_node=2 tests/distributed_native.py --device cpu
+
+# 4-rank replicated vs ZeRO-1 equivalence and cross-refresh resume test
 torchrun --standalone --nproc_per_node=4 tests/distributed_rotation.py --device cpu
 ```
 
-## License and coefficient sources
+## Repository Structure
 
-The [MIT license](LICENSE) covers TitanPrecond. See [NOTICE](NOTICE)
-for the sources of the Newton-Schulz and PolarExpress coefficients.
+```text
+titanprecond/
+  common/                   Matrix sign (Newton-Schulz / PolarExpress) and power iteration
+  distributed/              Whole-parameter ZeRO-1 ownership, buffers, and checkpoint helpers
+  optimizers/
+    manifold_muon/          Frobenius/spectral manifolds, tangent projections, and retractions
+    rotation/               Second-order accumulators, rotation providers, and inner updates
+    normalized_sgd.py       Row-wise / vector normalized SGD
+    sign_sgd.py             SignSGD with momentum and decoupled weight decay
+  torchtitan_integration/
+    container.py            Unified OptimizersContainer and parameter routing
+    checkpoint.py           RotationCheckpointManager and strict load planner
+    config_registry.py      Llama 3 192M and Qwen3 240M C4 recipes
+    configs/                Seven optimizer YAML configs
+scripts/
+  download_assets.sh        Download Qwen3-0.6B tokenizer assets
+  train.py                  Multi-GPU torchrun launcher
+tests/                      Unit and multi-rank distributed regression tests
+```
+
+## Citation
+
+If you find this repository useful in your research, please cite:
+
+```bibtex
+@article{an2026demystifying,
+  title={Demystifying Manifold Constraints in LLM Pre-training},
+  author={An, Kang and Li, Jiaxiang and Goldfarb, Donald and Ma, Shiqian},
+  journal={arXiv preprint arXiv:2605.04418},
+  year={2026}
+}
+```
+
+## Acknowledgements
+
+This codebase builds on [TorchTitan](https://github.com/pytorch/torchtitan) for distributed LLM pretraining infrastructure. See [NOTICE](NOTICE) for attribution of the Newton-Schulz and PolarExpress orthogonalization coefficient schedules.
+
+## License
+
+This project is released under the [MIT License](LICENSE). See [NOTICE](NOTICE) for third-party attribution notices.
