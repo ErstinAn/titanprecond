@@ -5,21 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "titanprecond"
 version = "0.2.0"
-description = "Matrix / preconditioned optimizers (Muon family) for research on torchtitan"
+description = "Manifold and rotation optimizers with whole-parameter ZeRO-1 and optional TorchTitan integration"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "ErstinAn", email = "ka56@rice.edu" }]
-keywords = ["optimizer", "muon", "preconditioner", "torchtitan", "llm", "pretraining"]
+keywords = ["optimizer", "muon", "soap", "rotation", "zero1", "preconditioner", "torchtitan", "llm", "pretraining"]
 dependencies = ["torch", "einops"]
 
 [project.optional-dependencies]
 # The torchtitan integration is opt-in; the core optimizers need only torch+einops.
-# TODO(release): pin a tested torchtitan commit for reproducibility
-# (torchtitan @ git+https://github.com/pytorch/torchtitan.git@<sha>).
 titan = [
-    "torchtitan @ git+https://github.com/pytorch/torchtitan.git",
+    "torchtitan @ git+https://github.com/pytorch/torchtitan.git@737594746fda65a6d94dc9482ef07863a80c8588",
     "omegaconf",
     "wandb",
 ]
@@ -32,4 +30,6 @@ Repository = "https://github.com/ErstinAn/titanprecond"
 include = ["titanprecond*"]
 
 [tool.setuptools.package-data]
-"titanprecond.torchtitan_integration" = ["configs/*.yaml"]
+"titanprecond.torchtitan_integration" = [
+    "configs/*.yaml",  # All seven matrix optimizer recipes.
+]

@@ -3,8 +3,8 @@
 Both routines map a matrix G to approximately ``U V^T`` where ``U S V^T = G`` is
 the SVD, i.e. an orthogonal factor with unit singular values.
 
-``compute_dtype`` is exposed rather than fixed because the methods differ: the
-manifold methods iterate in bfloat16, SSO in float32.
+All three manifold methods use bfloat16 iterations. Standalone callers can
+select the iteration precision with ``compute_dtype``.
 """
 
 from itertools import repeat
@@ -72,7 +72,10 @@ def polar_express(
     transpose = G.size(-2) > G.size(-1)
     if transpose:
         X = X.mT
-    X = X / (X.norm(dim=(-2, -1), keepdim=True) * 1.01)
+    # A zero matrix has zero direction. Leave every nonzero divisor unchanged,
+    # including when only one head in a batch has a zero gradient.
+    scale = X.norm(dim=(-2, -1), keepdim=True) * 1.01
+    X = X / scale.masked_fill(scale == 0, 1)
     # Use the finite schedule, then hold the fixed-point tuple for extra steps.
     hs = coeffs[:steps] + list(repeat(coeffs[-1], steps - len(coeffs)))
     for a, b, c in hs:

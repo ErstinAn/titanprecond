@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Launch a TitanPrecond training run.
+"""Train Llama 3 192M or Qwen3 240M on C4 with TitanPrecond.
 
 Wraps torchrun so a fresh checkout is one command away from training:
 
     bash scripts/download_assets.sh
+    python scripts/train.py llama3_192m_soap
     python scripts/train.py qwen3_240m_macro
 
 Defaults to every visible GPU. Anything after the config name is forwarded
 verbatim to torchtitan, so the optimizer YAML can be overridden inline:
 
-    python scripts/train.py qwen3_240m_macro --training.steps 100
+    python scripts/train.py llama3_192m_soapbath --optimizer.distributor_mode zero1
     python scripts/train.py qwen3_240m_sso --optimizer.constraint_type spec
-    python scripts/train.py qwen3_240m_macro --training.dtype bfloat16 --optimizer.kahan
+    python scripts/train.py qwen3_240m_macro --training.dtype bfloat16 --optimizer.kahan True
 
 Run with --dry-run to print the torchrun command without executing it.
 """
@@ -36,6 +37,13 @@ CONFIG_MODULE = "titanprecond.torchtitan_integration.config_registry"
 _NOISE = re.compile(r"- (httpx|httpcore|urllib3|filelock|fsspec) - (INFO|DEBUG) -")
 
 CONFIGS = {
+    "llama3_192m_muon": "stock torch.optim.Muon",
+    "llama3_192m_macro": "MACRO",
+    "llama3_192m_muonh": "MuonH",
+    "llama3_192m_sso": "SSO (Spectral Sphere Optimizer)",
+    "llama3_192m_soap": "SOAP with Adam",
+    "llama3_192m_soapbath": "SOAPBATH with SignSGD",
+    "llama3_192m_aro": "ARO with SignSGD",
     "qwen3_240m_muon": "stock torch.optim.Muon, no manifold constraint",
     "qwen3_240m_macro": "MACRO",
     "qwen3_240m_muonh": "MuonH",

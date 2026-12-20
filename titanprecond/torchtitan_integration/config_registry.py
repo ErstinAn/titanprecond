@@ -4,26 +4,38 @@ from torchtitan.components.checkpoint import CheckpointManager
 from torchtitan.components.loss import ChunkedLossWrapper, CrossEntropyLoss
 from torchtitan.components.lr_scheduler import LRSchedulersContainer
 from torchtitan.components.metrics import MetricsProcessor
-from torchtitan.components.optimizer import default_adamw
 from torchtitan.components.validate import Validator
 from torchtitan.config import DebugConfig, TrainingConfig
 from torchtitan.distributed.activation_checkpoint import SelectiveAC
 from torchtitan.hf_datasets.text_datasets import HuggingFaceTextDataLoader
-from torchtitan.models.common import CosSinRoPE, Embedding, Linear
+from torchtitan.models.common import ComplexRoPE, CosSinRoPE, Embedding, Linear, RMSNorm
 from torchtitan.models.common.config_utils import decoder_vocab_size
+from torchtitan.models.llama3 import _EMBEDDING_SKIP_INIT as _LLAMA_EMBEDDING_SKIP_INIT
+from torchtitan.models.llama3 import _NORM_INIT as _LLAMA_NORM_INIT
+from torchtitan.models.llama3 import (
+    _build_llama3_layers,
+    llama3_configs,
+)
+from torchtitan.models.llama3 import _output_linear_init as _llama_output_init
+from torchtitan.models.llama3 import model_registry as llama3_model_registry
+from torchtitan.models.llama3.model import Llama3Model
 from torchtitan.models.qwen3 import (
-    _build_qwen3_layers,
     _EMBEDDING_SKIP_INIT,
+    _build_qwen3_layers,
     _output_linear_init,
     _qwen3_norm,
-    model_registry as qwen3_model_registry,
     qwen3_configs,
 )
+from torchtitan.models.qwen3 import model_registry as qwen3_model_registry
 from torchtitan.models.qwen3.model import Qwen3Model
-from torchtitan.protocols.model import ModelConfigConverter
+from torchtitan.protocols.model_spec import ModelSpec
 from torchtitan.trainer import Trainer
 
-from titanprecond.torchtitan_integration.container import MacroOptimizersContainer
+from titanprecond.torchtitan_integration import (
+    RotationCheckpointManager,
+    TitanPrecondOptimizersContainer,
+)
+from titanprecond.torchtitan_integration.container import _ROTATIONS
 
 _CONFIG_DIR = os.path.join(os.path.dirname(__file__), "configs")
 # Tokenizer assets, laid out as torchtitan's ./assets/hf/<model>. Absolute so it
@@ -38,103 +50,8 @@ _HF_ASSETS_ROOT = os.environ.get(
         "hf",
     ),
 )
-# The 240M model reuses the stock Qwen3 vocabulary, so it reuses that tokenizer.
+# Both models use the same vocabulary and tied token embeddings.
 _QWEN3_TOKENIZER_ASSETS = os.path.join(_HF_ASSETS_ROOT, "Qwen3-0.6B")
-
-def _muon_template(
-    base: Trainer.Config,
-    *,
-    steps: int = 100,
-    dataset: str = "c4_test",
-    hf_assets_path: str,
-    global_batch_size: int = 1024,
-    local_batch_size: int = 64,
-    seq_len: int = 2048,
-    max_norm: float = 1.0,
-    warmup_steps: int = 10,
-    decay_ratio: float | None = None,
-    decay_type: str = "cosine",
-    min_lr_factor: float = 0.02,
-    log_freq: int = 1,
-    val_enable: bool = False,
-    val_freq: int = 50,
-    val_steps: int = 20,
-    seed: int | None = 42,
-    deterministic: bool = False,
-    optimizer_yaml: str = "macro.yaml",
-    checkpoint_enable: bool = False,
-    checkpoint_interval: int = 500,
-    checkpoint_folder: str = "checkpoint",
-) -> Trainer.Config:
-    """Apply the muon+AdamW hybrid and a DDP training template to a base config.
-
-    Base supplies model_spec / loss / dataloader; this fills training,
-    lr_scheduler, validator, metrics, debug with explicit, editable values.
-    gradient_accumulation is derived: GA = global_batch_size / (local_batch_size * dp).
-    """
-    base.optimizer = MacroOptimizersContainer.Config(
-        config_path=os.path.join(_CONFIG_DIR, optimizer_yaml),
-    )
-    # Base configs carry a repo-relative tokenizer path (e.g. "./assets/hf/Qwen3-0.6B")
-    # that would not resolve from the launch dir, so the caller passes an absolute one.
-    base.hf_assets_path = hf_assets_path
-    # DDP over all ranks: replicate across the full world, no FSDP sharding
-    # (muon needs the full matrix on each rank). torchtitan allows only
-    # data_parallel_shard_degree to be -1, so derive replicate from WORLD_SIZE
-    # (torchrun always exports it; defaults to 1 for a single-process run).
-    world_size = int(os.environ.get("WORLD_SIZE", "1"))
-    base.parallelism.data_parallel_replicate_degree = world_size
-    base.parallelism.data_parallel_shard_degree = 1
-    base.checkpoint = CheckpointManager.Config(
-        enable=checkpoint_enable,
-        interval=checkpoint_interval,
-        folder=checkpoint_folder,
-        # Keep the FULL checkpoint (model + optimizer + lr + dataloader) even on
-        # the final save, so resume restores muon/AdamW state, not just weights.
-        last_save_model_only=False,
-    )
-    # c4 is streamed and tokenized per sample, so a single-threaded loader starves
-    # the GPUs. Only the streaming IterableDataset shards across DataLoader workers
-    # though; the map-style c4_test would duplicate samples, so keep that one
-    # single-threaded.
-    dl_num_workers = 8 if dataset == "c4" else 0
-    base.dataloader = HuggingFaceTextDataLoader.Config(
-        dataset=dataset,
-        num_workers=dl_num_workers,
-        pin_memory=True,
-        prefetch_factor=4 if dl_num_workers else None,
-        persistent_workers=bool(dl_num_workers),
-    )
-    base.training = TrainingConfig(
-        steps=steps,
-        global_batch_size=global_batch_size,
-        local_batch_size=local_batch_size,
-        seq_len=seq_len,
-        max_norm=max_norm,
-    )
-    base.lr_scheduler = LRSchedulersContainer.Config(
-        warmup_steps=warmup_steps,
-        decay_ratio=decay_ratio,
-        decay_type=decay_type,
-        min_lr_factor=min_lr_factor,
-    )
-    base.metrics = MetricsProcessor.Config(log_freq=log_freq)
-    base.validator = Validator.Config(
-        enable=val_enable, freq=val_freq, steps=val_steps
-    )
-    base.debug = DebugConfig(seed=seed, deterministic=deterministic)
-    return base
-
-
-# --- Qwen3 dense flavors -------------------------------------------------------
-# Registered from here rather than patched into torchtitan, reusing the stock
-# _build_qwen3_layers so inits / GQA / qk_norm / rope match upstream. Every dense
-# Qwen3 flavor has the same body and differs only in the five size numbers, so one
-# factory reproduces all of them.
-#
-# fuse_qkv is a per-flavor axis, not a runtime knob: model_registry threads only
-# attn_backend through to the flavor function, so a separate flavor is the only way
-# to reach QKVLinear without editing upstream.
 
 
 def _qwen3_dense(
@@ -194,6 +111,7 @@ def _qwen3_dense(
 
     return build
 
+
 # 240M: dim=768, 12 layers, GQA(12 heads / 4 KV, head_dim 128), hidden 3072.
 #   -> total 239,392,512 params: 116.7M embedding (tied) + 122.7M non-embedding
 #   -> optimizer split: 84 matrix tensors (7/layer: wq, wk, wv, wo, w1, w2, w3)
@@ -208,79 +126,116 @@ _QWEN3_240M = dict(dim=768, n_layers=12, n_heads=12, n_kv_heads=4, hidden_dim=30
 qwen3_configs.setdefault("qwen3_240m", _qwen3_dense(**_QWEN3_240M, fuse_qkv=False))
 
 
-def _qwen3_trainer_base(
-    flavor: str,
-    *,
-    local_batch_size: int,
-    seq_len: int,
-    converters: list[ModelConfigConverter.Config] | None = None,
-) -> Trainer.Config:
-    """Base Trainer.Config for a dense-Qwen3 flavor registered above.
+def _llama3_192m(attn_backend: str) -> Llama3Model.Config:
+    """Twelve layers, separate attention projections and a shared embedding."""
+    dim, vocab_size = 768, 151936
+    return Llama3Model.Config(
+        vocab_size=vocab_size,
+        dim=dim,
+        norm=RMSNorm.Config(normalized_shape=dim, param_init=_LLAMA_NORM_INIT),
+        enable_weight_tying=True,
+        tok_embeddings=Embedding.Config(
+            num_embeddings=vocab_size,
+            embedding_dim=dim,
+            param_init=_LLAMA_EMBEDDING_SKIP_INIT,
+        ),
+        lm_head=Linear.Config(
+            in_features=dim, out_features=vocab_size, param_init=_llama_output_init(dim)
+        ),
+        layers=_build_llama3_layers(
+            fuse_qkv=False,
+            n_layers=12,
+            dim=dim,
+            n_heads=12,
+            n_kv_heads=4,
+            hidden_dim=2048,
+            attn_backend=attn_backend,
+            rope=ComplexRoPE.Config(dim=64, max_seq_len=40960, theta=500000),
+        ),
+    )
 
-    _muon_template overwrites optimizer, dataloader, training, lr_scheduler,
-    metrics, validator, debug, checkpoint and parallelism, so the base only has to
-    supply loss, model_spec and activation_checkpoint; the other fields are kept
-    faithful to the stock recipe so the base stands on its own. model_spec is
-    preserved by the template, so any converters attached here stay in effect.
-    """
-    model_spec = qwen3_model_registry(flavor, converters=converters)
-    return Trainer.Config(
+
+llama3_configs.setdefault("llama3_192m", _llama3_192m)
+
+
+def _c4_config(model_spec: ModelSpec, method: str) -> Trainer.Config:
+    """Use the original Qwen3 training settings for both model families."""
+    checkpoint = RotationCheckpointManager if method in _ROTATIONS else CheckpointManager
+    cfg = Trainer.Config(
+        model_spec=model_spec,
         loss=ChunkedLossWrapper.Config(
-            loss_fn=CrossEntropyLoss.Config(
-                global_vocab_size=decoder_vocab_size(model_spec),
-            ),
+            loss_fn=CrossEntropyLoss.Config(global_vocab_size=decoder_vocab_size(model_spec))
         ),
         hf_assets_path=_QWEN3_TOKENIZER_ASSETS,
-        metrics=MetricsProcessor.Config(log_freq=1),
-        model_spec=model_spec,
-        dataloader=HuggingFaceTextDataLoader.Config(dataset="c4"),
-        optimizer=default_adamw(lr=3e-4),
-        lr_scheduler=LRSchedulersContainer.Config(warmup_steps=2),
-        training=TrainingConfig(
-            local_batch_size=local_batch_size, seq_len=seq_len, steps=10
+        optimizer=TitanPrecondOptimizersContainer.Config(
+            config_path=os.path.join(_CONFIG_DIR, f"{method}.yaml"),
+            expected_family="rotation" if method in _ROTATIONS else "native",
         ),
-        checkpoint=CheckpointManager.Config(
-            interval=500, last_save_model_only=False
+        training=TrainingConfig(
+            steps=10, global_batch_size=-1, local_batch_size=4, seq_len=4096, max_norm=1.0
+        ),
+        dataloader=HuggingFaceTextDataLoader.Config(
+            dataset="c4",
+            num_workers=8,
+            pin_memory=True,
+            prefetch_factor=4,
+            persistent_workers=True,
+        ),
+        lr_scheduler=LRSchedulersContainer.Config(
+            warmup_steps=2, decay_ratio=None, decay_type="cosine", min_lr_factor=0.02
+        ),
+        checkpoint=checkpoint.Config(
+            enable=False, interval=500, folder="checkpoint", last_save_model_only=False
         ),
         activation_checkpoint=SelectiveAC.Config(),
+        metrics=MetricsProcessor.Config(log_freq=1),
+        validator=Validator.Config(enable=False, freq=50, steps=20),
+        debug=DebugConfig(seed=42, deterministic=False),
     )
-
-
-def _qwen3_240m() -> Trainer.Config:
-    return _qwen3_trainer_base("qwen3_240m", local_batch_size=4, seq_len=4096)
-
-
-def _qwen3_240m_template(optimizer_yaml: str) -> Trainer.Config:
-    """The shared 240M training recipe; only the optimizer YAML differs."""
-    return _muon_template(
-        _qwen3_240m(),
-        steps=10,
-        seq_len=4096,
-        local_batch_size=4,
-        global_batch_size=-1,
-        warmup_steps=2,
-        dataset="c4",
-        hf_assets_path=_QWEN3_TOKENIZER_ASSETS,
-        optimizer_yaml=optimizer_yaml,
-    )
+    cfg.parallelism.data_parallel_replicate_degree = int(os.environ.get("WORLD_SIZE", "1"))
+    cfg.parallelism.data_parallel_shard_degree = 1
+    return cfg
 
 
 def qwen3_240m_muon() -> Trainer.Config:
-    """Stock torch.optim.Muon on the matrix weights; no manifold constraint."""
-    return _qwen3_240m_template("muon.yaml")
+    return _c4_config(qwen3_model_registry("qwen3_240m"), "muon")
 
 
 def qwen3_240m_macro() -> Trainer.Config:
-    """MACRO. The manifold defaults to frob; pass --optimizer.constraint_type spec
-    for the spectral ball."""
-    return _qwen3_240m_template("macro.yaml")
+    return _c4_config(qwen3_model_registry("qwen3_240m"), "macro")
 
 
 def qwen3_240m_muonh() -> Trainer.Config:
-    """MuonH: the Muon update with a Frobenius-manifold retraction."""
-    return _qwen3_240m_template("muonh.yaml")
+    return _c4_config(qwen3_model_registry("qwen3_240m"), "muonh")
 
 
 def qwen3_240m_sso() -> Trainer.Config:
-    """SSO (Spectral Sphere Optimizer)."""
-    return _qwen3_240m_template("sso.yaml")
+    return _c4_config(qwen3_model_registry("qwen3_240m"), "sso")
+
+
+def llama3_192m_muon() -> Trainer.Config:
+    return _c4_config(llama3_model_registry("llama3_192m"), "muon")
+
+
+def llama3_192m_macro() -> Trainer.Config:
+    return _c4_config(llama3_model_registry("llama3_192m"), "macro")
+
+
+def llama3_192m_muonh() -> Trainer.Config:
+    return _c4_config(llama3_model_registry("llama3_192m"), "muonh")
+
+
+def llama3_192m_sso() -> Trainer.Config:
+    return _c4_config(llama3_model_registry("llama3_192m"), "sso")
+
+
+def llama3_192m_soap() -> Trainer.Config:
+    return _c4_config(llama3_model_registry("llama3_192m"), "soap")
+
+
+def llama3_192m_soapbath() -> Trainer.Config:
+    return _c4_config(llama3_model_registry("llama3_192m"), "soapbath")
+
+
+def llama3_192m_aro() -> Trainer.Config:
+    return _c4_config(llama3_model_registry("llama3_192m"), "aro")

@@ -6,8 +6,12 @@ extra (``pip install "titanprecond[titan]"``); importing this top-level package
 does not pull in torchtitan.
 """
 
-from titanprecond.optimizers.manifold_muon.optimizer import ManifoldOptimizer
-from titanprecond.optimizers.normalized_sgd import NormalizedSGD
+from titanprecond.optimizers import (
+    ManifoldOptimizer,
+    NormalizedSGD,
+    RotationOptimizer,
+    SignSGDWithMomentum,
+)
 
 __version__ = "0.2.0"
-__all__ = ["ManifoldOptimizer", "NormalizedSGD"]
+__all__ = ["ManifoldOptimizer", "NormalizedSGD", "RotationOptimizer", "SignSGDWithMomentum"]

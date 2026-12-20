@@ -28,6 +28,8 @@ numerator and the norm below it. So heavy-ball and EMA give identical directions
 hence no step counter in the optimizer state.
 """
 
+import math
+
 import torch
 from torch.distributed.tensor import DTensor, Shard
 
@@ -41,7 +43,47 @@ def _local_view(t: torch.Tensor) -> torch.Tensor:
     return t.to_local() if isinstance(t, DTensor) else t
 
 
-class NormalizedSGD(torch.optim.Optimizer):
+class _ValidatedMomentumOptimizer(torch.optim.Optimizer):
+    """Validate the effective options before PyTorch installs any vector group."""
+
+    _required_options: tuple[str, ...]
+    _bool_options: tuple[str, ...] = ()
+
+    def __init__(self, params, defaults):
+        self._validate_group(defaults)
+        super().__init__(params, defaults)
+
+    def _validate_group(self, options):
+        if not isinstance(options, dict):
+            raise ValueError("Expected a parameter group dictionary")
+        for key in (*self._required_options, "initial_lr"):
+            if key == "initial_lr" and key not in options:
+                continue
+            value = options.get(key)
+            if type(value) not in (float, int) or not math.isfinite(value):
+                raise ValueError(f"{key} must be finite, got {value}")
+            if key in ("beta1", "momentum") and not 0 <= value < 1:
+                raise ValueError(f"{key} must be in [0, 1), got {value}")
+            if key in ("eps", "update_scale") and value <= 0:
+                raise ValueError(f"{key} must be positive, got {value}")
+            if value < 0:
+                raise ValueError(f"{key} must be non-negative, got {value}")
+        for key in self._bool_options:
+            value = options.get(key)
+            if type(value) is not bool:
+                raise ValueError(f"{key} must be a bool, got {value!r}")
+
+    def add_param_group(self, param_group):
+        self._validate_group({**self.defaults, **param_group})
+        super().add_param_group(param_group)
+
+    def load_state_dict(self, state_dict):
+        for group in state_dict["param_groups"]:
+            self._validate_group(group)
+        super().load_state_dict(state_dict)
+
+
+class NormalizedSGD(_ValidatedMomentumOptimizer):
     """Normalized SGD with momentum, token-wise on 2-D params.
 
     Args:
@@ -59,6 +101,8 @@ class NormalizedSGD(torch.optim.Optimizer):
             nonzero gradient); it does NOT damp a small-momentum row, which
             keeps taking a full-length step.
     """
+
+    _required_options = ("lr", "weight_decay", "momentum", "update_scale", "eps")
 
     def __init__(
         self,
@@ -78,9 +122,17 @@ class NormalizedSGD(torch.optim.Optimizer):
             eps=eps,
         )
         super().__init__(params, defaults)
-        self._validate_placements()
 
-    def _validate_placements(self) -> None:
+    def add_param_group(self, param_group):
+        params = param_group["params"]
+        if isinstance(params, set):
+            raise TypeError("NormalizedSGD requires an ordered parameter collection")
+        params = [params] if isinstance(params, torch.Tensor) else list(params)
+        self._validate_placements(params)
+        super().add_param_group({**param_group, "params": params})
+
+    @staticmethod
+    def _validate_placements(params) -> None:
         """Reject a 2-D param sharded along its last dim.
 
         Token-wise normalization divides by ``buf.norm(dim=-1)``, which a rank
@@ -89,21 +141,18 @@ class NormalizedSGD(torch.optim.Optimizer):
         quietly different optimizer. Replicate and dim-0 sharding both keep rows
         intact and are fine.
         """
-        for group in self.param_groups:
-            for p in group["params"]:
-                if not isinstance(p, DTensor) or p.ndim < 2:
-                    continue
-                for placement in p.placements:
-                    if (
-                        isinstance(placement, Shard)
-                        and placement.dim % p.ndim == p.ndim - 1
-                    ):
-                        raise ValueError(
-                            "NormalizedSGD normalizes 2-D params row-wise, so it "
-                            "cannot run on one sharded along its last dim: shape "
-                            f"{tuple(p.shape)}, placements {p.placements}. Shard "
-                            "dim 0 or replicate instead."
-                        )
+        for item in params:
+            p = item[1] if isinstance(item, tuple) else item
+            if not isinstance(p, DTensor) or p.ndim < 2:
+                continue
+            for placement in p.placements:
+                if isinstance(placement, Shard) and placement.dim % p.ndim == p.ndim - 1:
+                    raise ValueError(
+                        "NormalizedSGD normalizes 2-D params row-wise, so it "
+                        "cannot run on one sharded along its last dim: shape "
+                        f"{tuple(p.shape)}, placements {p.placements}. Shard "
+                        "dim 0 or replicate instead."
+                    )
 
     @torch.no_grad()
     def step(self, closure=None):
