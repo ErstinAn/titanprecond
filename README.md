@@ -1,23 +1,31 @@
 # TitanPrecond
 
 [![arXiv](https://img.shields.io/badge/arXiv-2605.04418-b31b1b.svg)](https://arxiv.org/abs/2605.04418)
+[![Blog: BATH](https://img.shields.io/badge/Blog-BATH-1b76d2.svg)](https://infinity-stars.github.io/blogs/BATH)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Official repository for [**Demystifying Manifold Constraints in LLM Pre-training**](https://arxiv.org/abs/2605.04418) and unified matrix-preconditioned optimizers for [TorchTitan](https://github.com/pytorch/torchtitan).
+**TitanPrecond** is a unified research codebase for matrix-preconditioned optimizers in LLM pre-training, built on [TorchTitan](https://github.com/pytorch/torchtitan) as an out-of-tree backbone (loaded via `--module`, with no TorchTitan fork or patches required).
 
-- **Authors:** Kang An<sup>1</sup>, Jiaxiang Li<sup>2</sup>, Donald Goldfarb<sup>3</sup>, Shiqian Ma<sup>4</sup>
-- **Institutions:** <sup>1</sup>Rice University, <sup>2</sup>Virginia Tech, <sup>3</sup>Columbia University, <sup>4</sup>Johns Hopkins University
-- **Paper:** [arXiv:2605.04418](https://arxiv.org/abs/2605.04418) · [PDF](https://arxiv.org/pdf/2605.04418)
+## Included Works
+
+TitanPrecond currently hosts two optimizer families and their corresponding research works:
+
+1. **Manifold-Constrained Optimizers (`ManifoldOptimizer`: MACRO, MuonH, SSO)**
+   - **Paper:** [Demystifying Manifold Constraints in LLM Pre-training](https://arxiv.org/abs/2605.04418) ([PDF](https://arxiv.org/pdf/2605.04418))
+   - **Authors:** Kang An<sup>1</sup>, Jiaxiang Li<sup>2</sup>, Donald Goldfarb<sup>3</sup>, Shiqian Ma<sup>4</sup>
+   - **Institutions:** <sup>1</sup>Rice University, <sup>2</sup>Virginia Tech, <sup>3</sup>Columbia University, <sup>4</sup>Johns Hopkins University
+2. **Rotation-Based Optimizers (`RotationOptimizer`: BATH, SOAP, ARO + ZeRO-1)**
+   - **Blog (Paper in Preparation):** [BATH: A Better Basis for Descent](https://infinity-stars.github.io/blogs/BATH)
+   - **Authors:** Yuze Ge<sup>\*1</sup>, Kang An<sup>\*2</sup>, Yuxing Liu<sup>\*1</sup>, Shiqian Ma<sup>3</sup>, Tong Zhang<sup>1</sup>, Jiaxiang Li<sup>4</sup> (<sup>\*</sup>equal contribution)
+   - **Institutions:** <sup>1</sup>UIUC, <sup>2</sup>Rice University, <sup>3</sup>Johns Hopkins University, <sup>4</sup>Virginia Tech
 
 ---
 
 ## Overview
 
-TitanPrecond provides two families of PyTorch matrix optimizers together with an out-of-tree TorchTitan integration (loaded via `--module`, with no TorchTitan fork or patches required):
-
 - **Manifold Muon family (`ManifoldOptimizer`)**: Riemannian manifold-constrained matrix optimizers (**MACRO**, **MuonH**, **SSO**) over Frobenius (`frob`) and spectral (`spec`) balls, plus stock `torch.optim.Muon`, `NormalizedSGD`, and bf16 Kahan-compensated updates.
-- **Rotation Preconditioned family (`RotationOptimizer`)**: Basis-rotated matrix optimizers (**SOAP**, **SOAPBATH**, **ARO**) supporting `adam`, `lion`, and `signsgd` inner updates, paired with optional whole-parameter **ZeRO-1** state sharding across data-parallel workers.
-- **Lightweight core**: Standalone optimizers and the distributor depend only on `torch` and `einops`.
+- **Rotation Preconditioned family (`RotationOptimizer`)**: Basis-rotated matrix optimizers (**BATH** / `soapbath`, **SOAP**, **ARO**) supporting `adam`, `lion`, and `signsgd` inner updates, paired with optional whole-parameter **ZeRO-1** state sharding across data-parallel workers.
+- **Lightweight standalone core**: All optimizers and the distributor depend only on `torch` and `einops`, with TorchTitan kept as an optional extra (`[titan]`).
 
 ## Installation
 
@@ -53,11 +61,11 @@ python scripts/train.py qwen3_240m_macro
 python scripts/train.py qwen3_240m_sso --optimizer.constraint_type spec --optimizer.solver_iter 25
 python scripts/train.py qwen3_240m_macro --training.dtype bfloat16 --optimizer.kahan True
 
-# Rotation Preconditioned family (SOAP, SOAPBATH, ARO)
+# Rotation Preconditioned family (BATH / soapbath, SOAP, ARO)
 python scripts/train.py llama3_192m_soap --optimizer.rotation_frequency 2
 python scripts/train.py llama3_192m_aro --optimizer.inner_optimizer_method lion --optimizer.vector_method adamw
 
-# Rotation optimizer with whole-parameter ZeRO-1 and checkpointing
+# BATH (soapbath) with whole-parameter ZeRO-1 and checkpointing
 python scripts/train.py llama3_192m_soapbath --nproc 4 \
   --optimizer.distributor_mode zero1 \
   --optimizer.rotation_frequency 2 \
@@ -79,7 +87,7 @@ All 11 curated configs stream [C4 (`allenai/c4`)](https://huggingface.co/dataset
 | **MACRO** | Linear tangent projection + manifold retraction | `llama3_192m_macro` | `qwen3_240m_macro` | [`macro.yaml`](titanprecond/torchtitan_integration/configs/macro.yaml) |
 | **SSO** | Bisection tangent solve + manifold retraction | `llama3_192m_sso` | `qwen3_240m_sso` | [`sso.yaml`](titanprecond/torchtitan_integration/configs/sso.yaml) |
 | **SOAP** | Basis from Shampoo statistics | `llama3_192m_soap` | N/A | [`soap.yaml`](titanprecond/torchtitan_integration/configs/soap.yaml) |
-| **SOAPBATH** | Basis from KL-Shampoo statistics and momentum | `llama3_192m_soapbath` | N/A | [`soapbath.yaml`](titanprecond/torchtitan_integration/configs/soapbath.yaml) |
+| **BATH (`soapbath`)** | Basis from KL-Shampoo statistics and momentum | `llama3_192m_soapbath` | N/A | [`soapbath.yaml`](titanprecond/torchtitan_integration/configs/soapbath.yaml) |
 | **ARO** | Basis from momentum orthogonalization | `llama3_192m_aro` | N/A | [`aro.yaml`](titanprecond/torchtitan_integration/configs/aro.yaml) |
 
 Defaults run 10 steps (`warmup_steps=2`, `local_batch_size=4`, `seq_len=4096`). Rotation configs refresh their eigenbases every 100 steps by default; pass `--optimizer.rotation_frequency 2` to exercise basis refreshes in a short run.
@@ -182,7 +190,7 @@ tests/                      Unit and multi-rank distributed regression tests
 
 ## Citation
 
-If you find this repository useful in your research, please cite:
+If you find this repository useful in your research, please cite the relevant work(s):
 
 ```bibtex
 @article{an2026demystifying,
@@ -190,6 +198,14 @@ If you find this repository useful in your research, please cite:
   author={An, Kang and Li, Jiaxiang and Goldfarb, Donald and Ma, Shiqian},
   journal={arXiv preprint arXiv:2605.04418},
   year={2026}
+}
+
+@misc{ge2026bath,
+  title={BATH: A Better Basis for Descent},
+  author={Ge, Yuze and An, Kang and Liu, Yuxing and Ma, Shiqian and Zhang, Tong and Li, Jiaxiang},
+  howpublished={\url{https://infinity-stars.github.io/blogs/BATH}},
+  year={2026},
+  note={Blog post; paper in preparation}
 }
 ```
 
