@@ -4,7 +4,7 @@
 [![Blog: BATH](https://img.shields.io/badge/Blog-BATH-1b76d2.svg)](https://infinity-stars.github.io/blogs/BATH)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-**TitanPrecond** is a unified research codebase for matrix-preconditioned optimizers in LLM pre-training, built on [TorchTitan](https://github.com/pytorch/torchtitan) as an out-of-tree backbone (loaded via `--module`, with no TorchTitan fork or patches required).
+**TitanPrecond** is a unified research codebase for matrix-preconditioned optimizers in LLM pre-training, built on [TorchTitan](https://github.com/pytorch/torchtitan).
 
 ## Included Works
 
@@ -12,7 +12,7 @@ TitanPrecond currently hosts two optimizer families and their corresponding rese
 
 1. **Manifold-Constrained Optimizers (`ManifoldOptimizer`: MACRO, MuonH, SSO)**
    - **Paper:** [Demystifying Manifold Constraints in LLM Pre-training](https://arxiv.org/abs/2605.04418) ([PDF](https://arxiv.org/pdf/2605.04418))
-   - **Authors:** Kang An<sup>1</sup>, Jiaxiang Li<sup>2</sup>, Donald Goldfarb<sup>3</sup>, Shiqian Ma<sup>4</sup>
+   - **Authors:** Kang An<sup>\*1</sup>, Jiaxiang Li<sup>\*2</sup>, Donald Goldfarb<sup>3</sup>, Shiqian Ma<sup>4</sup> (<sup>\*</sup>equal contribution)
    - **Institutions:** <sup>1</sup>Rice University, <sup>2</sup>Virginia Tech, <sup>3</sup>Columbia University, <sup>4</sup>Johns Hopkins University
 2. **Rotation-Based Optimizers (`RotationOptimizer`: BATH, SOAP, ARO + ZeRO-1)**
    - **Blog (Paper in Preparation):** [BATH: A Better Basis for Descent](https://infinity-stars.github.io/blogs/BATH)
